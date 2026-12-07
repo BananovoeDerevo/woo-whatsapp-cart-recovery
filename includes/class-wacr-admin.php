@@ -18,6 +18,8 @@ class WACR_Admin
         add_action('admin_post_wacr_test_email', array($this, 'handle_test_email'));
         add_action('admin_post_wacr_resend_recovery', array($this, 'handle_resend_recovery'));
         add_action('admin_post_wacr_delete_recovery', array($this, 'handle_delete_recovery'));
+        add_action('admin_post_wacr_activate_license', array($this, 'handle_activate_license'));
+        add_action('admin_post_wacr_deactivate_license', array($this, 'handle_deactivate_license'));
     }
 
     public function register_menu(): void
@@ -78,6 +80,15 @@ class WACR_Admin
             exit;
         }
 
+        if (($settings['provider'] ?? 'none') !== 'none' && empty($settings['dry_run']) && !WACR_License::allows_live_whatsapp()) {
+            wp_safe_redirect(add_query_arg(array(
+                'page' => 'wacr-dashboard',
+                'wacr_test' => 'error',
+                'wacr_msg' => rawurlencode('Live WhatsApp sending requires an active licence key or an active trial. Activate a key above or contact @sk422 on Telegram.'),
+            ), $redirect_base));
+            exit;
+        }
+
         $sender = new WACR_WhatsApp_Sender($settings);
         $result = $sender->send($phone, 'Test', home_url('/'), '');
         WACR_Plugin::log_event(
@@ -94,6 +105,54 @@ class WACR_Admin
             'wacr_test' => $ok ? 'success' : 'error',
             'wacr_msg' => rawurlencode($ok ? 'Test send accepted by the provider (or dry-run completed).' : (string) ($result['error'] ?? 'Provider rejected the test message.')),
         ), $redirect_base));
+        exit;
+    }
+
+    public function handle_activate_license(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to activate a licence.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_activate_license');
+
+        $key = isset($_POST['wacr_license_key']) ? sanitize_text_field(wp_unslash($_POST['wacr_license_key'])) : '';
+        $result = WACR_License::activate($key);
+        $ok = !empty($result['ok']);
+
+        if ($ok) {
+            $message = 'Licence activated for this site.';
+        } elseif (($result['status'] ?? '') === 'expired') {
+            $message = 'This licence key has expired. Contact @sk422 on Telegram to renew.';
+        } elseif (($result['status'] ?? '') === 'domain_mismatch') {
+            $message = 'This licence key was issued for a different domain. Contact @sk422 on Telegram if you moved the store.';
+        } elseif (($result['status'] ?? '') === 'openssl_missing') {
+            $message = 'The PHP OpenSSL extension is required to validate licence keys.';
+        } else {
+            $message = 'Licence key was not accepted. Check the key or contact @sk422 on Telegram.';
+        }
+
+        wp_safe_redirect(add_query_arg(array(
+            'page' => 'wacr-dashboard',
+            'wacr_license' => $ok ? 'success' : 'error',
+            'wacr_msg' => rawurlencode($message),
+        ), admin_url('admin.php')));
+        exit;
+    }
+
+    public function handle_deactivate_license(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to deactivate a licence.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_deactivate_license');
+
+        WACR_License::deactivate();
+
+        wp_safe_redirect(add_query_arg(array(
+            'page' => 'wacr-dashboard',
+            'wacr_license' => 'success',
+            'wacr_msg' => rawurlencode('Licence key removed from this site.'),
+        ), admin_url('admin.php')));
         exit;
     }
 
@@ -272,7 +331,32 @@ class WACR_Admin
         $test_status = isset($_GET['wacr_test']) ? sanitize_text_field(wp_unslash($_GET['wacr_test'])) : '';
         $email_test_status = isset($_GET['wacr_email_test']) ? sanitize_text_field(wp_unslash($_GET['wacr_email_test'])) : '';
         $action_status = isset($_GET['wacr_action']) ? sanitize_text_field(wp_unslash($_GET['wacr_action'])) : '';
+        $license_status = isset($_GET['wacr_license']) ? sanitize_text_field(wp_unslash($_GET['wacr_license'])) : '';
         $test_msg = isset($_GET['wacr_msg']) ? sanitize_text_field(wp_unslash($_GET['wacr_msg'])) : '';
+
+        $license = WACR_License::status();
+        $license_labels = array(
+            'active' => __('Active', 'woo-whatsapp-cart-recovery'),
+            'trial' => __('Trial', 'woo-whatsapp-cart-recovery'),
+            'expired' => __('Expired', 'woo-whatsapp-cart-recovery'),
+            'invalid' => __('Invalid key', 'woo-whatsapp-cart-recovery'),
+            'trial_expired' => __('Trial ended', 'woo-whatsapp-cart-recovery'),
+            'unlicensed' => __('No licence', 'woo-whatsapp-cart-recovery'),
+        );
+        $license_label = $license_labels[$license['status']] ?? $license['status'];
+        if ($license['status'] === 'active') {
+            $license_detail = !empty($license['expires_at'])
+                ? sprintf(__('Active until %s.', 'woo-whatsapp-cart-recovery'), date_i18n(get_option('date_format'), intval($license['expires_at'])))
+                : __('Active lifetime licence for this domain.', 'woo-whatsapp-cart-recovery');
+        } elseif ($license['status'] === 'trial') {
+            $license_detail = sprintf(__('Live WhatsApp sending is unlocked for %d more day(s).', 'woo-whatsapp-cart-recovery'), intval($license['days_left'] ?? 0));
+        } elseif ($license['status'] === 'expired') {
+            $license_detail = __('This licence key has expired. Contact @sk422 on Telegram to renew.', 'woo-whatsapp-cart-recovery');
+        } elseif ($license['status'] === 'invalid') {
+            $license_detail = __('The stored key is invalid for this domain or was not signed by the seller. Paste the correct key or contact @sk422.', 'woo-whatsapp-cart-recovery');
+        } else {
+            $license_detail = __('Live WhatsApp sending is locked. Cart capture, dashboard and email fallback remain available for evaluation.', 'woo-whatsapp-cart-recovery');
+        }
 
         $provider_issues = wacr_provider_config_issues($settings);
         $issue_labels = array(
@@ -327,6 +411,41 @@ class WACR_Admin
                 </div>
             <?php endif; ?>
 
+            <?php if ($license_status !== '') : ?>
+                <div class="notice <?php echo $license_status === 'success' ? 'notice-success' : 'notice-error'; ?> is-dismissible">
+                    <p><?php echo esc_html($test_msg); ?></p>
+                </div>
+            <?php endif; ?>
+
+            <div class="postbox" style="padding:18px;margin:16px 0;">
+                <h2>
+                    <?php esc_html_e('Licence access', 'woo-whatsapp-cart-recovery'); ?>
+                    <span style="display:inline-block;margin-left:10px;padding:4px 10px;border-radius:999px;font-size:12px;vertical-align:middle;background:<?php echo !empty($license['live_allowed']) ? '#e5f6ef;color:#087443' : '#fef0ef;color:#b42318'; ?>;"><?php echo esc_html($license_label); ?></span>
+                </h2>
+                <p style="margin-top:0;">
+                    <?php echo esc_html($license_detail); ?>
+                    <?php esc_html_e('Domain:', 'woo-whatsapp-cart-recovery'); ?> <code><?php echo esc_html($license['domain'] ?: '—'); ?></code>
+                </p>
+                <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <?php wp_nonce_field('wacr_activate_license'); ?>
+                    <input type="hidden" name="action" value="wacr_activate_license">
+                    <input class="large-text" type="text" name="wacr_license_key" required autocomplete="off" placeholder="WACR1....">
+                    <button class="button button-primary" type="submit"><?php esc_html_e('Activate licence', 'woo-whatsapp-cart-recovery'); ?></button>
+                </form>
+                <?php if (!empty($settings['license_key'])) : ?>
+                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-top:10px;">
+                        <?php wp_nonce_field('wacr_deactivate_license'); ?>
+                        <input type="hidden" name="action" value="wacr_deactivate_license">
+                        <button class="button" type="submit"><?php esc_html_e('Remove licence key from this site', 'woo-whatsapp-cart-recovery'); ?></button>
+                    </form>
+                <?php endif; ?>
+                <p class="description" style="margin-bottom:0;">
+                    <?php esc_html_e('Buy or renew a key:', 'woo-whatsapp-cart-recovery'); ?>
+                    <a href="https://t.me/sk422" target="_blank" rel="noopener noreferrer"><strong>@sk422 on Telegram</strong></a>.
+                    <?php esc_html_e('Keys are issued for a specific domain (or domains agreed with the seller).', 'woo-whatsapp-cart-recovery'); ?>
+                </p>
+            </div>
+
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0;">
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($total); ?></strong><br><?php esc_html_e('Saved carts', 'woo-whatsapp-cart-recovery'); ?></div>
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($whatsapp_sent); ?></strong><br><?php esc_html_e('WhatsApp sent', 'woo-whatsapp-cart-recovery'); ?></div>
@@ -378,6 +497,10 @@ class WACR_Admin
                                     <p style="color:#8a6d00;margin:8px 0 0;"><?php esc_html_e('Dry run is ON: WhatsApp messages are logged instead of sent externally. Email reminders can still be sent.', 'woo-whatsapp-cart-recovery'); ?></p>
                                 <?php endif; ?>
                             </td>
+                        </tr>
+                        <tr>
+                            <th><?php esc_html_e('Licence', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td><?php echo esc_html($license_label); ?> — <?php echo esc_html($license_detail); ?></td>
                         </tr>
                         <?php if (is_array($latest_error)) : ?>
                             <tr>

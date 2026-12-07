@@ -34,9 +34,28 @@ function add_query_arg($key, $value = null, $url = null) {
 function home_url($path = '') {
     return 'https://store.example' . $path;
 }
+$GLOBALS['wacr_test_options'] = array();
+$GLOBALS['wacr_test_now'] = 1700000000;
+if (!function_exists('get_option')) {
+    function get_option($key, $default = false) {
+        return $GLOBALS['wacr_test_options'][$key] ?? $default;
+    }
+}
+if (!function_exists('update_option')) {
+    function update_option($key, $value) {
+        $GLOBALS['wacr_test_options'][$key] = $value;
+        return true;
+    }
+}
+if (!function_exists('current_timestamp')) {
+    function current_timestamp() {
+        return intval($GLOBALS['wacr_test_now'] ?? time());
+    }
+}
 
 require_once dirname(__DIR__) . '/includes/helpers.php';
 require_once dirname(__DIR__) . '/includes/class-wacr-whatsapp.php';
+require_once dirname(__DIR__) . '/includes/class-wacr-license.php';
 
 $failures = 0;
 function wacr_assert_same($name, $expected, $actual) {
@@ -243,6 +262,60 @@ $twilio_issues = wacr_provider_config_issues(array(
 ));
 wacr_assert_same('twilio diagnostics flags missing token only', array('twilio_auth_token'), $twilio_issues);
 wacr_assert_same('max attempts clamp', 20, wacr_sanitize_settings(array('max_attempts' => 99))['max_attempts']);
+
+// v0.5: signed offline licence keys + trial status.
+wacr_assert_same('license domain normalize', 'shop.example.com', wacr_license_normalize_domain('https://www.Shop.Example.com:443/path'));
+if (function_exists('openssl_pkey_new') && function_exists('openssl_sign') && function_exists('openssl_verify')) {
+    $test_key_resource = openssl_pkey_new(array('private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1'));
+    openssl_pkey_export($test_key_resource, $test_private_pem);
+    $test_details = openssl_pkey_get_details($test_key_resource);
+    $test_public_pem = $test_details['key'];
+    $license_payload = array(
+        'v' => 1,
+        'product' => 'woo-whatsapp-cart-recovery',
+        'license_id' => 'TEST123',
+        'customer' => 'buyer@example.com',
+        'domains' => array('store.example'),
+        'issued_at' => 1700000000,
+        'expires_at' => 1800000000,
+    );
+    $test_license_key = wacr_license_generate_key($license_payload, $test_private_pem);
+    wacr_assert_true('license key generated', is_string($test_license_key) && strpos($test_license_key, 'WACR1.') === 0);
+    $validation = wacr_license_validate_key($test_license_key, 'www.store.example', 1700000000, $test_public_pem);
+    wacr_assert_same('license valid for www domain', 'valid', $validation['status']);
+    $validation = wacr_license_validate_key($test_license_key, 'other.example', 1700000000, $test_public_pem);
+    wacr_assert_same('license domain mismatch', 'domain_mismatch', $validation['status']);
+
+    $tampered = $test_license_key;
+    $last_char = substr($tampered, -1);
+    $tampered = substr($tampered, 0, -1) . ($last_char === 'A' ? 'B' : 'A');
+    $validation = wacr_license_validate_key($tampered, 'store.example', 1700000000, $test_public_pem);
+    wacr_assert_same('license tamper detected', 'invalid_signature', $validation['status']);
+
+    $expired_payload = $license_payload;
+    $expired_payload['expires_at'] = 1690000000;
+    $expired_key = wacr_license_generate_key($expired_payload, $test_private_pem);
+    $validation = wacr_license_validate_key($expired_key, 'store.example', 1700000000, $test_public_pem);
+    wacr_assert_same('license expired detected', 'expired', $validation['status']);
+
+    $GLOBALS['wacr_test_options'] = array(
+        'wacr_settings' => array('license_key' => ''),
+        'wacr_license_state' => array('first_seen_at' => 1700000000 - 86400),
+    );
+    $trial_status = WACR_License::status($test_public_pem);
+    wacr_assert_same('license trial status', 'trial', $trial_status['status']);
+    wacr_assert_same('license trial allows live', true, $trial_status['live_allowed']);
+
+    $activation = WACR_License::activate($test_license_key, $test_public_pem);
+    wacr_assert_true('license activate ok', $activation['ok']);
+    wacr_assert_same('license settings stored', $test_license_key, $GLOBALS['wacr_test_options']['wacr_settings']['license_key']);
+    $active_status = WACR_License::status($test_public_pem);
+    wacr_assert_same('license active status', 'active', $active_status['status']);
+    WACR_License::deactivate();
+    wacr_assert_same('license deactivate clears key', '', $GLOBALS['wacr_test_options']['wacr_settings']['license_key']);
+} else {
+    echo "SKIP license tests (OpenSSL extension unavailable)\n";
+}
 
 if ($failures > 0) {
     fwrite(STDERR, "\n{$failures} test(s) failed\n");

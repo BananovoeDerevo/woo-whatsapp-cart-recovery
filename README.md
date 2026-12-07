@@ -11,6 +11,13 @@ It is deliberately narrow: one job — recover abandoned WooCommerce carts —
 with a setup that a small store can finish without adopting a full marketing
 automation suite.
 
+## What's new in 0.5.0
+
+- **Licence-key access** in **WooCommerce → Cart Recovery → Licence access**.
+- Offline signed licence keys (domain-bound, with optional expiry) — no licence server or hosting required.
+- Automatic **14-day trial** from first use; after the trial, live WhatsApp sending requires an active key. Cart capture, dashboard and email fallback remain available for evaluation.
+- Seller tools in `tools/` to generate a signing keypair and issue keys to buyers.
+
 ## What's new in 0.4.0
 
 - Diagnostics panel: plugin/WordPress/WooCommerce/PHP versions, next WP-Cron run, provider-configuration checks and the latest delivery error.
@@ -47,12 +54,13 @@ automation suite.
 - Message templates/localisation for English, Spanish and Portuguese.
 - Delivery logs for troubleshooting provider responses.
 - Diagnostics panel, test email, per-record resend/delete actions and a configurable maximum number of delivery attempts.
+- Domain-bound signed licence keys with a 14-day trial for live WhatsApp sending (see “Licence keys”).
 
 ## Requirements
 
 - WordPress 6.0+
 - WooCommerce 8.0+
-- PHP 8.0+
+- PHP 8.0+ with the OpenSSL extension (used to validate licence keys; enabled on most WooCommerce hosts)
 - A phone number and WhatsApp sending account with Meta or Twilio
 - A pre-approved WhatsApp template if you send outside a provider session window
 
@@ -85,7 +93,8 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
 4. Use **Send a test WhatsApp message** and **Send a test email** in the dashboard to validate settings; check the Diagnostics panel for missing provider fields or cron problems.
 5. Configure timing, email fallback and coupons.
 6. Optional but recommended: copy the inbound webhook URL from the dashboard into Meta or Twilio so STOP replies opt the customer out automatically.
-7. Disable **Dry run** only after the test succeeds.
+7. In **Licence access**, either use the automatic 14-day trial or paste the licence key issued to your domain.
+8. Disable **Dry run** only after the test succeeds and the licence status allows live sending.
 
 ### Meta WhatsApp Cloud API
 
@@ -124,6 +133,30 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
    the generated coupon when enabled.
 6. When an order completes with the captured email/phone, the record is marked
    **converted** and its revenue is added to the dashboard total.
+
+## Licence keys
+
+- The plugin starts with a **14-day trial** for live WhatsApp sending from first use.
+- After the trial, live WhatsApp sends require an active licence key; cart capture, the dashboard and email fallback remain available.
+- Paste the key into **WooCommerce → Cart Recovery → Licence access**.
+- Keys are signed offline for a specific domain (for example `shop.example.com`; `www.` is treated as the same host). A store move needs a replacement key — contact **[@sk422](https://t.me/sk422)**.
+- No licence server is involved: validation happens locally with the embedded seller public key.
+
+### Seller: issuing keys
+
+The signing private key must never be committed or shared. It is git-ignored at `tools/license-private.pem` by default.
+
+```powershell
+# One-time: create the signing keypair, then paste the printed public key
+# into includes/class-wacr-license.php (already done for the official build).
+php tools/generate-keypair.php
+
+# Issue a one-year key for a buyer's domain.
+php tools/generate-license.php --domain=shop.example.com --customer=buyer@example.com --years=1
+
+# Lifetime key / multiple domains.
+php tools/generate-license.php --domain=shop.example.com,blog.shop.example.com --customer="Buyer Name" --lifetime
+```
 
 ## Licence and purchase
 

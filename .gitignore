@@ -1,4 +1,6 @@
 .env
+*.pem
+tools/license-private.pem
 *.zip
 node_modules/
 vendor/

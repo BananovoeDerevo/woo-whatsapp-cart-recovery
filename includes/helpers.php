@@ -46,6 +46,7 @@ function wacr_default_settings(): array
         'token_days' => 7,
         'capture_enabled' => true,
         'capture_popup_enabled' => true,
+        'license_key' => '',
         'data_retention_days' => 180,
     );
 }
@@ -102,7 +103,7 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
         'meta_template_language_pt', 'meta_app_secret', 'meta_webhook_verify_token',
         'twilio_account_sid', 'twilio_auth_token', 'twilio_from',
         'twilio_content_sid', 'email_from_name', 'email_from_email', 'email_subject',
-        'default_country_code',
+        'default_country_code', 'license_key',
     );
     foreach ($text_fields as $field) {
         $merged[$field] = wacr_sanitize_text($merged[$field] ?? '');
@@ -556,6 +557,167 @@ function wacr_provider_config_issues(array $settings): array
 
     $issues[] = 'provider_not_configured';
     return $issues;
+}
+
+function wacr_base64url_encode(string $binary): string
+{
+    return rtrim(strtr(base64_encode($binary), '+/', '-_'), '=');
+}
+
+function wacr_base64url_decode(string $value): ?string
+{
+    if (!preg_match('/^[A-Za-z0-9_-]*$/', $value)) {
+        return null;
+    }
+    $standard = strtr($value, '-_', '+/');
+    $remainder = strlen($standard) % 4;
+    if ($remainder === 1) {
+        return null;
+    }
+    if ($remainder > 0) {
+        $standard .= str_repeat('=', 4 - $remainder);
+    }
+    $decoded = base64_decode($standard, true);
+    return $decoded === false ? null : $decoded;
+}
+
+function wacr_license_normalize_domain($value): string
+{
+    $value = strtolower(trim((string) $value));
+    if ($value === '' || $value === '*') {
+        return $value;
+    }
+    if (strpos($value, '://') !== false) {
+        $host = parse_url($value, PHP_URL_HOST);
+        $value = is_string($host) ? $host : $value;
+    } else {
+        $value = explode('/', $value)[0];
+        $parsed_host = parse_url('//' . $value, PHP_URL_HOST);
+        if (is_string($parsed_host) && $parsed_host !== '') {
+            $value = $parsed_host;
+        }
+    }
+    $value = rtrim(strtolower(trim($value)), '.');
+    if (strpos($value, 'www.') === 0) {
+        $value = substr($value, 4);
+    }
+    return $value;
+}
+
+function wacr_license_domain_from_url($url): string
+{
+    return wacr_license_normalize_domain($url);
+}
+
+function wacr_license_domain_allowed(string $current_domain, array $allowed_domains): bool
+{
+    $current = wacr_license_normalize_domain($current_domain);
+    if ($current === '') {
+        return false;
+    }
+    foreach ($allowed_domains as $allowed) {
+        $allowed = wacr_license_normalize_domain($allowed);
+        if ($allowed === '*') {
+            return true;
+        }
+        if (strpos($allowed, '*.') === 0) {
+            $base = substr($allowed, 2);
+            if ($current === $base || substr($current, -strlen('.' . $base)) === '.' . $base) {
+                return true;
+            }
+            continue;
+        }
+        if ($current === $allowed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function wacr_license_generate_key(array $payload, string $private_key_pem): ?string
+{
+    if (!function_exists('openssl_sign') || !function_exists('openssl_pkey_get_private')) {
+        return null;
+    }
+    $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if ($json === false) {
+        return null;
+    }
+    $payload_segment = wacr_base64url_encode($json);
+    $private_key = openssl_pkey_get_private($private_key_pem);
+    if ($private_key === false) {
+        return null;
+    }
+    $signature = '';
+    if (!openssl_sign($payload_segment, $signature, $private_key, OPENSSL_ALGO_SHA256)) {
+        return null;
+    }
+    return 'WACR1.' . $payload_segment . '.' . wacr_base64url_encode($signature);
+}
+
+function wacr_license_validate_key(string $key, string $current_domain, $now = null, ?string $public_key_pem = null): array
+{
+    $result = array('valid' => false, 'status' => 'invalid_format', 'payload' => null);
+    $now = is_numeric($now) ? intval($now) : time();
+
+    if (!function_exists('openssl_verify') || !function_exists('openssl_pkey_get_public')) {
+        $result['status'] = 'openssl_missing';
+        return $result;
+    }
+
+    $parts = explode('.', trim($key));
+    if (count($parts) !== 3 || $parts[0] !== 'WACR1') {
+        return $result;
+    }
+
+    $payload_segment = $parts[1];
+    $signature = wacr_base64url_decode($parts[2]);
+    $payload_json = wacr_base64url_decode($payload_segment);
+    if ($signature === null || $payload_json === null) {
+        return $result;
+    }
+
+    $public_key = openssl_pkey_get_public((string) $public_key_pem);
+    if ($public_key === false) {
+        $result['status'] = 'invalid_signature';
+        return $result;
+    }
+    if (openssl_verify($payload_segment, $signature, $public_key, OPENSSL_ALGO_SHA256) !== 1) {
+        $result['status'] = 'invalid_signature';
+        return $result;
+    }
+
+    $payload = json_decode($payload_json, true);
+    if (!is_array($payload)) {
+        return $result;
+    }
+    $result['payload'] = $payload;
+
+    if (($payload['product'] ?? '') !== 'woo-whatsapp-cart-recovery') {
+        $result['status'] = 'invalid_product';
+        return $result;
+    }
+
+    $domains = array();
+    if (isset($payload['domains']) && is_array($payload['domains'])) {
+        $domains = $payload['domains'];
+    } elseif (!empty($payload['domain'])) {
+        $domains = array($payload['domain']);
+    }
+    if (!wacr_license_domain_allowed($current_domain, $domains)) {
+        $result['status'] = 'domain_mismatch';
+        return $result;
+    }
+
+    $expires_at = intval($payload['expires_at'] ?? 0);
+    if ($expires_at > 0 && $now > $expires_at) {
+        $result['status'] = 'expired';
+        return $result;
+    }
+
+    $result['valid'] = true;
+    $result['status'] = 'valid';
+    return $result;
 }
 
 function wacr_popup_strings(string $language): array

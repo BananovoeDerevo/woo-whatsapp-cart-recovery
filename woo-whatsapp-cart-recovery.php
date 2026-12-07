@@ -3,7 +3,7 @@
  * Plugin Name: Woo WhatsApp Cart Recovery
  * Plugin URI: https://t.me/sk422
  * Description: Premium WooCommerce abandoned-cart recovery by WhatsApp (Meta Cloud API or Twilio) with email fallback, one-time coupons and recovered-revenue reporting. Production use requires a paid licence — contact @sk422 on Telegram.
- * Version: 0.4.0
+ * Version: 0.5.0
  * Author: SK422
  * Author URI: https://t.me/sk422
  * License: Commercial
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 if (!defined('WACR_VERSION')) {
-    define('WACR_VERSION', '0.4.0');
+    define('WACR_VERSION', '0.5.0');
 }
 if (!defined('WACR_PLUGIN_FILE')) {
     define('WACR_PLUGIN_FILE', __FILE__);
@@ -30,6 +30,7 @@ if (!defined('WACR_PLUGIN_DIR')) {
 
 require_once WACR_PLUGIN_DIR . 'includes/helpers.php';
 require_once WACR_PLUGIN_DIR . 'includes/class-wacr-whatsapp.php';
+require_once WACR_PLUGIN_DIR . 'includes/class-wacr-license.php';
 
 class WACR_Plugin
 {
@@ -52,6 +53,7 @@ class WACR_Plugin
         register_deactivation_hook(WACR_PLUGIN_FILE, array(__CLASS__, 'deactivate'));
 
         add_action('init', array($this, 'maybe_create_tables'));
+        add_action('init', array('WACR_License', 'ensure_state'));
         add_filter('cron_schedules', array($this, 'add_cron_interval'));
         add_action('wacr_process_due', array($this, 'process_due'));
 
@@ -992,6 +994,7 @@ CREATE TABLE {$logs} (
 
         $record_settings = $settings;
         $record_settings['message_language'] = wacr_resolve_language((string) ($row['locale'] ?? ''), $settings);
+        $record_settings['license_allows_live'] = WACR_License::allows_live_whatsapp();
 
         $token_days = max(1, intval($settings['token_days'] ?? 7));
         if ($updated_ts < $now_ts - $token_days * 86400) {
@@ -1048,9 +1051,19 @@ CREATE TABLE {$logs} (
         $failure = false;
         $error_message = '';
         $sent_this_run = false;
+        $license_blocked = false;
 
         if (!empty($due['whatsapp'])) {
             if (!empty($row['phone'])) {
+                $is_live_send = (($settings['provider'] ?? 'none') !== 'none' && empty($settings['dry_run']));
+                if ($is_live_send && empty($record_settings['license_allows_live'])) {
+                    $license_blocked = true;
+                    $notice_key = 'wacr_license_notice_' . intval($row['id']);
+                    if (!get_transient($notice_key)) {
+                        self::log_event(intval($row['id']), 'license', 'license_required', 'A valid licence key or an active trial is required for live WhatsApp sending. Activate a key in WooCommerce → Cart Recovery.');
+                        set_transient($notice_key, 1, DAY_IN_SECONDS);
+                    }
+                } else {
                 $sender = new WACR_WhatsApp_Sender($record_settings);
                 $result = $sender->send(
                     (string) $row['phone'],
@@ -1072,6 +1085,7 @@ CREATE TABLE {$logs} (
                 } else {
                     $failure = true;
                     $error_message = (string) ($result['error'] ?? 'WhatsApp send failed.');
+                }
                 }
             } elseif (empty($settings['email_enabled'])) {
                 $failure = true;
@@ -1121,9 +1135,12 @@ CREATE TABLE {$logs} (
                 $update['status'] = 'failed';
                 $update['next_attempt_at'] = null;
             } else {
-                $update['next_attempt_at'] = date('Y-m-d H:i:s', $now_ts + 900);
+                $update['next_attempt_at'] = date('Y-m-d H:i:s', $now_ts + ($license_blocked ? 86400 : 900));
             }
             $update['last_error'] = $error_message;
+        } elseif ($license_blocked) {
+            $update['next_attempt_at'] = date('Y-m-d H:i:s', $now_ts + 86400);
+            $update['last_error'] = 'A valid licence key or an active trial is required for live WhatsApp sending.';
         } elseif ($sent_this_run) {
             $update['attempts'] = 0;
             $update['next_attempt_at'] = null;
