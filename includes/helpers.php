@@ -1,0 +1,322 @@
+<?php
+/**
+ * Pure-ish helpers for Woo WhatsApp Cart Recovery.
+ *
+ * WordPress functions are used only when available so the core logic can be
+ * unit-tested with small stubs (see tests/run-unit-tests.php).
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+function wacr_default_settings(): array
+{
+    return array(
+        'provider' => 'none',
+        'dry_run' => true,
+        'meta_phone_number_id' => '',
+        'meta_access_token' => '',
+        'meta_api_version' => 'v21.0',
+        'meta_template_name' => 'cart_recovery',
+        'meta_template_language' => 'en_US',
+        'meta_template_vars' => 2,
+        'twilio_account_sid' => '',
+        'twilio_auth_token' => '',
+        'twilio_from' => '',
+        'twilio_content_sid' => '',
+        'message_language' => 'en',
+        'first_delay_minutes' => 60,
+        'second_delay_hours' => 24,
+        'email_enabled' => true,
+        'email_fallback_on_failure' => true,
+        'email_from_name' => '',
+        'email_from_email' => '',
+        'email_subject' => '',
+        'coupon_enabled' => false,
+        'coupon_percent' => 10,
+        'destination' => 'checkout',
+        'default_country_code' => '34',
+        'token_days' => 7,
+        'capture_enabled' => true,
+    );
+}
+
+function wacr_get_settings(): array
+{
+    $options = array();
+    if (function_exists('get_option')) {
+        $options = get_option('wacr_settings', array());
+    }
+    if (!is_array($options)) {
+        $options = array();
+    }
+    return array_merge(wacr_default_settings(), $options);
+}
+
+function wacr_sanitize_text($value): string
+{
+    if (!is_scalar($value)) {
+        return '';
+    }
+    $value = (string) $value;
+    if (function_exists('sanitize_text_field')) {
+        return sanitize_text_field($value);
+    }
+    return trim(strip_tags($value));
+}
+
+function wacr_bool_value($value): bool
+{
+    return $value === true || $value === 1 || $value === '1' || $value === 'on' || $value === 'true';
+}
+
+function wacr_sanitize_settings(array $input, array $current = array()): array
+{
+    $merged = array_merge(wacr_default_settings(), is_array($current) ? $current : array());
+
+    foreach (array_keys(wacr_default_settings()) as $key) {
+        if (array_key_exists($key, $input)) {
+            $merged[$key] = $input[$key];
+        }
+    }
+
+    $provider = wacr_sanitize_text($merged['provider'] ?? 'none');
+    $merged['provider'] = in_array($provider, array('none', 'meta', 'twilio'), true) ? $provider : 'none';
+
+    $language = wacr_sanitize_text($merged['message_language'] ?? 'en');
+    $language = strtolower(substr($language, 0, 2));
+    $merged['message_language'] = in_array($language, array('en', 'es', 'pt'), true) ? $language : 'en';
+
+    $text_fields = array(
+        'meta_phone_number_id', 'meta_access_token', 'meta_api_version', 'meta_template_name',
+        'meta_template_language', 'twilio_account_sid', 'twilio_auth_token', 'twilio_from',
+        'twilio_content_sid', 'email_from_name', 'email_from_email', 'email_subject',
+        'default_country_code',
+    );
+    foreach ($text_fields as $field) {
+        $merged[$field] = wacr_sanitize_text($merged[$field] ?? '');
+    }
+
+    if (function_exists('sanitize_email') && !empty($merged['email_from_email'])) {
+        $merged['email_from_email'] = sanitize_email($merged['email_from_email']);
+    }
+
+    if (!preg_match('/^v\d+\.\d+$/', $merged['meta_api_version'])) {
+        $merged['meta_api_version'] = 'v21.0';
+    }
+    if (!preg_match('/^[A-Za-z]{2}(_[A-Za-z]{2})?$/', $merged['meta_template_language'])) {
+        $merged['meta_template_language'] = 'en_US';
+    }
+
+    foreach (array('dry_run', 'email_enabled', 'email_fallback_on_failure', 'coupon_enabled', 'capture_enabled') as $field) {
+        $merged[$field] = wacr_bool_value($merged[$field] ?? false);
+    }
+
+    $merged['meta_template_vars'] = max(2, min(3, intval($merged['meta_template_vars'] ?? 2)));
+    $merged['first_delay_minutes'] = max(1, min(60 * 24 * 7, intval($merged['first_delay_minutes'] ?? 60)));
+    $merged['second_delay_hours'] = max(1, min(24 * 30, intval($merged['second_delay_hours'] ?? 24)));
+    $merged['token_days'] = max(1, min(30, intval($merged['token_days'] ?? 7)));
+    $merged['coupon_percent'] = max(0, min(90, floatval($merged['coupon_percent'] ?? 10)));
+
+    $country = preg_replace('/\D+/', '', (string) ($merged['default_country_code'] ?? ''));
+    $merged['default_country_code'] = $country !== '' ? substr($country, 0, 3) : '34';
+    $merged['destination'] = (($merged['destination'] ?? 'checkout') === 'cart') ? 'cart' : 'checkout';
+
+    return $merged;
+}
+
+/**
+ * Normalize a phone number to digits-only E.164 (no leading +).
+ * Returns null when the number cannot be a plausible international number.
+ */
+function wacr_normalize_phone($raw, string $default_country_code = '34'): ?string
+{
+    if (!is_scalar($raw)) {
+        return null;
+    }
+    $value = trim((string) $raw);
+    if ($value === '') {
+        return null;
+    }
+
+    $has_plus = strpos($value, '+') === 0;
+    $digits = preg_replace('/\D+/', '', $value);
+    if ($digits === '' || $digits === null) {
+        return null;
+    }
+
+    if (!$has_plus && strpos($digits, '00') === 0) {
+        $digits = substr($digits, 2);
+        $has_plus = true;
+    }
+
+    $default = preg_replace('/\D+/', '', $default_country_code);
+    if (!$has_plus && $default) {
+        // National format: strip one trunk 0 (common in UA/ES/PT numbers pasted
+        // locally), then prepend the configured country code when short.
+        if (strlen($digits) <= 10) {
+            if ($digits[0] === '0') {
+                $digits = substr($digits, 1);
+            }
+            if (strpos($digits, $default) !== 0) {
+                $digits = $default . $digits;
+            }
+        }
+    }
+
+    $length = strlen($digits);
+    if ($length < 7 || $length > 15 || $digits[0] === '0') {
+        return null;
+    }
+    return $digits;
+}
+
+function wacr_recoveries_table(): string
+{
+    global $wpdb;
+    $prefix = isset($wpdb->prefix) ? $wpdb->prefix : 'wp_';
+    return $prefix . 'wacr_recoveries';
+}
+
+function wacr_logs_table(): string
+{
+    global $wpdb;
+    $prefix = isset($wpdb->prefix) ? $wpdb->prefix : 'wp_';
+    return $prefix . 'wacr_logs';
+}
+
+function wacr_recovery_url(string $token): string
+{
+    $base = function_exists('home_url') ? home_url('/') : '/';
+    return add_query_arg('wacr_recover', $token, $base);
+}
+
+/**
+ * Decide which reminder stages are due for a record.
+ * All timestamps are Unix timestamps (WordPress local time is fine because
+ * every input uses the same clock).
+ */
+function wacr_due_stages(
+    int $updated_ts,
+    int $whatsapp_sent_ts,
+    int $email_sent_ts,
+    int $next_attempt_ts,
+    array $settings,
+    int $now
+): array {
+    if ($next_attempt_ts > $now) {
+        return array('whatsapp' => false, 'email' => false);
+    }
+
+    $first_delay = max(1, intval($settings['first_delay_minutes'] ?? 60)) * 60;
+    $second_delay = max(1, intval($settings['second_delay_hours'] ?? 24)) * 3600;
+
+    return array(
+        'whatsapp' => $whatsapp_sent_ts === 0 && $updated_ts <= $now - $first_delay,
+        'email' => $email_sent_ts === 0 && $updated_ts <= $now - $second_delay,
+    );
+}
+
+function wacr_cart_message(string $language, string $name, string $url, string $coupon = ''): string
+{
+    $language = strtolower(substr($language, 0, 2));
+    if (!in_array($language, array('en', 'es', 'pt'), true)) {
+        $language = 'en';
+    }
+
+    $greetings = array(
+        'en' => 'there',
+        'es' => 'hola',
+        'pt' => 'olá',
+    );
+    $display_name = trim($name) !== '' ? trim($name) : $greetings[$language];
+
+    $templates = array(
+        'en' => 'Hi %s, you left something in your cart. Continue here: %s',
+        'es' => 'Hola %s, dejaste productos en tu carrito. Continúa aquí: %s',
+        'pt' => 'Olá %s, você deixou produtos no carrinho. Continue aqui: %s',
+    );
+    $coupon_lines = array(
+        'en' => "\nYour discount code: %s",
+        'es' => "\nTu código de descuento: %s",
+        'pt' => "\nSeu código de desconto: %s",
+    );
+
+    $message = sprintf($templates[$language], $display_name, $url);
+    if ($coupon !== '') {
+        $message .= sprintf($coupon_lines[$language], $coupon);
+    }
+    return $message;
+}
+
+function wacr_email_subject(string $language, string $custom_subject = ''): string
+{
+    if (trim($custom_subject) !== '') {
+        return $custom_subject;
+    }
+    $language = strtolower(substr($language, 0, 2));
+    $subjects = array(
+        'en' => 'Your cart is waiting for you',
+        'es' => 'Tu carrito te está esperando',
+        'pt' => 'Seu carrinho está esperando por você',
+    );
+    return $subjects[$language] ?? $subjects['en'];
+}
+
+function wacr_email_body(string $language, string $name, string $url, string $coupon = '', array $items = array(), string $total = ''): string
+{
+    $language = strtolower(substr($language, 0, 2));
+    if (!in_array($language, array('en', 'es', 'pt'), true)) {
+        $language = 'en';
+    }
+
+    $copy = array(
+        'en' => array(
+            'hello' => 'Hello',
+            'intro' => 'We saved the items in your cart so you can finish your purchase whenever you are ready:',
+            'button' => 'Continue to your cart',
+            'coupon' => 'To say thanks, use this discount code:',
+            'footer' => 'If you did not start this cart, you can ignore this email.',
+        ),
+        'es' => array(
+            'hello' => 'Hola',
+            'intro' => 'Guardamos los productos de tu carrito para que puedas terminar tu compra cuando quieras:',
+            'button' => 'Continuar con mi carrito',
+            'coupon' => 'Como agradecimiento, usa este código de descuento:',
+            'footer' => 'Si no iniciaste este carrito, puedes ignorar este correo.',
+        ),
+        'pt' => array(
+            'hello' => 'Olá',
+            'hello_name' => 'Olá %s',
+            'intro' => 'Guardamos os produtos do seu carrinho para você finalizar sua compra quando quiser:',
+            'button' => 'Continuar para o carrinho',
+            'coupon' => 'Como agradecimento, use este código de desconto:',
+            'footer' => 'Se você não iniciou este carrinho, pode ignorar este e-mail.',
+        ),
+    );
+    $lines = $copy[$language];
+
+    $greeting = $lines['hello'];
+    if ($language === 'pt' && trim($name) !== '') {
+        $greeting = sprintf('Olá %s', trim($name));
+    } elseif (trim($name) !== '') {
+        $greeting .= ' ' . trim($name);
+    }
+
+    $body = $greeting . ",\n\n" . $lines['intro'] . "\n\n";
+    foreach ($items as $item) {
+        if (is_string($item) && trim($item) !== '') {
+            $body .= '- ' . trim($item) . "\n";
+        }
+    }
+    if ($total !== '') {
+        $body .= "\nTotal: " . $total . "\n";
+    }
+    $body .= "\n" . $lines['button'] . ": " . $url . "\n";
+    if ($coupon !== '') {
+        $body .= "\n" . $lines['coupon'] . " " . $coupon . "\n";
+    }
+    $body .= "\n" . $lines['footer'] . "\n";
+    return $body;
+}

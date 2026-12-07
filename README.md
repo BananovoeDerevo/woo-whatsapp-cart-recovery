@@ -1,0 +1,164 @@
+# Woo WhatsApp Cart Recovery
+
+> **Paid commercial plugin.** Production use requires a licence.
+> To purchase or ask about setup/pricing, contact **[@sk422 on Telegram](https://t.me/sk422)**.
+
+Woo WhatsApp Cart Recovery saves WooCommerce carts and reminds customers by
+**WhatsApp** when checkout is interrupted, with an **email fallback**, optional
+one-time discount coupons and a recovered-revenue dashboard.
+
+It is deliberately narrow: one job — recover abandoned WooCommerce carts —
+with a setup that a small store can finish without adopting a full marketing
+automation suite.
+
+## Features
+
+- Saves carts on add-to-cart, cart changes and checkout field entry.
+- Optional `[wacr_remember_cart]` form for the cart page (“save my cart and remind me”).
+- WhatsApp delivery through the merchant's own:
+  - **Meta WhatsApp Cloud API**, or
+  - **Twilio WhatsApp**.
+- Safe **Dry run** mode: logs intended messages without sending anything.
+- Email reminder/fallback through WordPress mail.
+- Optional one-time percent coupon generated per recovery record.
+- Secure recovery link: restores the saved cart (and coupon) in the customer's
+  WooCommerce session, then redirects to cart or checkout.
+- Dashboard under **WooCommerce → Cart Recovery**:
+  saved carts, WhatsApp/email sends, recovered orders and recovered revenue.
+- Message templates/localisation for English, Spanish and Portuguese.
+- Delivery logs for troubleshooting provider responses.
+
+## Requirements
+
+- WordPress 6.0+
+- WooCommerce 8.0+
+- PHP 8.0+
+- A phone number and WhatsApp sending account with Meta or Twilio
+- A pre-approved WhatsApp template if you send outside a provider session window
+
+Provider message fees (Meta/Twilio) are billed by the provider to the
+merchant's own account. They are not included in the plugin licence.
+
+## Install
+
+### From GitHub
+
+Clone or download this repository, then copy the `woo-whatsapp-cart-recovery`
+folder into:
+
+```text
+wp-content/plugins/woo-whatsapp-cart-recovery
+```
+
+Then activate **Woo WhatsApp Cart Recovery** in **Plugins**.
+
+### As a ZIP
+
+Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
+**Plugins → Add New → Upload Plugin** in WordPress.
+
+## 10-minute setup
+
+1. Go to **WooCommerce → Cart Recovery**.
+2. Leave **Dry run** enabled and choose Meta or Twilio.
+3. Add the optional shortcode `[wacr_remember_cart]` to your cart page.
+4. Use **Send a test WhatsApp message** in the dashboard to validate settings.
+5. Configure timing, email fallback and coupons.
+6. Disable **Dry run** only after the test succeeds.
+
+### Meta WhatsApp Cloud API
+
+1. Create a Meta app with WhatsApp Cloud API access.
+2. Use a real sender phone number and a long-lived/system-user access token
+   for production (temporary test tokens expire).
+3. Create and approve a utility template, for example `cart_recovery`, with:
+   - `{{1}}` — customer first name
+   - `{{2}}` — recovery link
+   - optional `{{3}}` — coupon code
+4. In the plugin, enter the phone number ID, access token, template name and
+   language. Set template variables to **3** only if your approved template
+   really has a coupon variable and coupons are enabled.
+
+### Twilio WhatsApp
+
+1. Create a Twilio account and a WhatsApp sender (or use Twilio's approved
+   sender flow for your number).
+2. Recommended: create an approved content template and paste its Content SID
+   (`HX...`) into the plugin. Variables `1`, `2`, `3` are name, link, coupon.
+3. Enter Account SID, Auth Token and the WhatsApp From number in the plugin.
+4. Without a Content SID the plugin sends a body message, which Twilio only
+   accepts inside an open customer-care window.
+
+## How it works
+
+1. A customer adds items to the cart.
+2. The plugin saves an item snapshot against the WooCommerce session/customer.
+3. Email/phone are captured when the customer fills checkout fields, uses the
+   optional remember-cart form, or is logged in.
+4. After the configured delay, the plugin sends a WhatsApp reminder.
+   If WhatsApp fails, email fallback can be sent immediately; otherwise email
+   is the second-step reminder after the configured hours.
+5. The recovery link rebuilds the cart in the customer's session and applies
+   the generated coupon when enabled.
+6. When an order completes with the captured email/phone, the record is marked
+   **converted** and its revenue is added to the dashboard total.
+
+## Licence and purchase
+
+This repository is source-available for evaluation and security review.
+**Production use requires a paid licence.**
+
+Contact: **[@sk422 on Telegram](https://t.me/sk422)**
+
+Please mention:
+
+- your store URL;
+- whether you use Meta or Twilio;
+- how many live stores need the licence;
+- whether you need setup help.
+
+## Privacy and compliance notes
+
+- Only contact customers who provided their email/phone for their cart/checkout.
+- Follow consent, opt-out, consumer-protection and messaging rules in every
+  country you sell to; the merchant is responsible for lawful messaging.
+- Provider credentials are stored in WordPress options. Protect the admin
+  area, limit `manage_woocommerce` access and rotate tokens at the provider if
+  staff changes.
+- WhatsApp template approval and provider account standing are controlled by
+  Meta/Twilio and the merchant.
+
+## Development
+
+Syntax-check the PHP files:
+
+```powershell
+php -l woo-whatsapp-cart-recovery.php
+php -l includes/helpers.php
+php -l includes/class-wacr-whatsapp.php
+php -l includes/class-wacr-admin.php
+php -l uninstall.php
+```
+
+Run the dependency-free unit tests for phone normalisation, scheduling,
+settings sanitisation, localised messages and the Meta/Twilio senders
+(HTTP is injected/mocked):
+
+```powershell
+php tests/run-unit-tests.php
+```
+
+## Roadmap
+
+- Add-to-cart email/phone capture popup.
+- Incoming STOP/opt-out webhooks with full provider signature verification.
+- Customer-locale automatic template language selection.
+- Shopify version reusing the same recovery-link/alert model.
+- Bulk CSV import of existing abandoned carts (where lawfully available).
+
+## Support
+
+Licence purchase, setup help and bug reports:
+
+- **Telegram: [@sk422](https://t.me/sk422)**
+- Security reports: see [SECURITY.md](SECURITY.md).
