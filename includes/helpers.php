@@ -20,6 +20,9 @@ function wacr_default_settings(): array
         'meta_api_version' => 'v21.0',
         'meta_template_name' => 'cart_recovery',
         'meta_template_language' => 'en_US',
+        'meta_template_language_en' => 'en_US',
+        'meta_template_language_es' => 'es_ES',
+        'meta_template_language_pt' => 'pt_BR',
         'meta_template_vars' => 2,
         'meta_app_secret' => '',
         'meta_webhook_verify_token' => '',
@@ -42,6 +45,7 @@ function wacr_default_settings(): array
         'token_days' => 7,
         'capture_enabled' => true,
         'capture_popup_enabled' => true,
+        'data_retention_days' => 180,
     );
 }
 
@@ -93,7 +97,8 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
 
     $text_fields = array(
         'meta_phone_number_id', 'meta_access_token', 'meta_api_version', 'meta_template_name',
-        'meta_template_language', 'meta_app_secret', 'meta_webhook_verify_token',
+        'meta_template_language', 'meta_template_language_en', 'meta_template_language_es',
+        'meta_template_language_pt', 'meta_app_secret', 'meta_webhook_verify_token',
         'twilio_account_sid', 'twilio_auth_token', 'twilio_from',
         'twilio_content_sid', 'email_from_name', 'email_from_email', 'email_subject',
         'default_country_code',
@@ -112,6 +117,13 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
     if (!preg_match('/^[A-Za-z]{2}(_[A-Za-z]{2})?$/', $merged['meta_template_language'])) {
         $merged['meta_template_language'] = 'en_US';
     }
+    $meta_language_defaults = array('en' => 'en_US', 'es' => 'es_ES', 'pt' => 'pt_BR');
+    foreach ($meta_language_defaults as $code => $default_value) {
+        $field = 'meta_template_language_' . $code;
+        if (!preg_match('/^[A-Za-z]{2}(_[A-Za-z]{2})?$/', (string) ($merged[$field] ?? ''))) {
+            $merged[$field] = $default_value;
+        }
+    }
 
     foreach (array('dry_run', 'email_enabled', 'email_fallback_on_failure', 'coupon_enabled', 'capture_enabled', 'capture_popup_enabled') as $field) {
         $merged[$field] = wacr_bool_value($merged[$field] ?? false);
@@ -121,6 +133,7 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
     $merged['first_delay_minutes'] = max(1, min(60 * 24 * 7, intval($merged['first_delay_minutes'] ?? 60)));
     $merged['second_delay_hours'] = max(1, min(24 * 30, intval($merged['second_delay_hours'] ?? 24)));
     $merged['token_days'] = max(1, min(30, intval($merged['token_days'] ?? 7)));
+    $merged['data_retention_days'] = max(30, min(3650, intval($merged['data_retention_days'] ?? 180)));
     $merged['coupon_percent'] = max(0, min(90, floatval($merged['coupon_percent'] ?? 10)));
 
     $country = preg_replace('/\D+/', '', (string) ($merged['default_country_code'] ?? ''));
@@ -437,6 +450,61 @@ function wacr_verify_twilio_signature(string $url, array $params, string $signat
     }
     $expected = base64_encode(hash_hmac('sha1', $data, $auth_token, true));
     return hash_equals($expected, $signature_header);
+}
+
+function wacr_meta_template_language(array $settings, string $language = ''): string
+{
+    $resolved = wacr_supported_language($language)
+        ?: wacr_supported_language((string) ($settings['message_language'] ?? 'en'))
+        ?: 'en';
+
+    $specific = (string) ($settings['meta_template_language_' . $resolved] ?? '');
+    if (preg_match('/^[A-Za-z]{2}(_[A-Za-z]{2})?$/', $specific)) {
+        return $specific;
+    }
+
+    $legacy = (string) ($settings['meta_template_language'] ?? '');
+    if (preg_match('/^[A-Za-z]{2}(_[A-Za-z]{2})?$/', $legacy)) {
+        return $legacy;
+    }
+
+    $defaults = array('en' => 'en_US', 'es' => 'es_ES', 'pt' => 'pt_BR');
+    return $defaults[$resolved];
+}
+
+/**
+ * Canonical JSON for cart snapshots so change detection is not confused by
+ * key order or int/float representation after a database round-trip.
+ */
+function wacr_canonical_cart_payload($items): string
+{
+    if (!is_array($items)) {
+        return '[]';
+    }
+
+    $normalized = array();
+    foreach ($items as $item) {
+        if (!is_array($item) || empty($item['product_id'])) {
+            continue;
+        }
+        $variation = array();
+        if (isset($item['variation']) && is_array($item['variation'])) {
+            ksort($item['variation'], SORT_STRING);
+            foreach ($item['variation'] as $key => $value) {
+                $variation[(string) $key] = is_scalar($value) ? (string) $value : '';
+            }
+        }
+        $normalized[] = array(
+            'product_id' => intval($item['product_id']),
+            'variation_id' => intval($item['variation_id'] ?? 0),
+            'quantity' => floatval($item['quantity'] ?? 1),
+            'variation' => $variation,
+            'name' => isset($item['name']) && is_scalar($item['name']) ? (string) $item['name'] : '',
+        );
+    }
+
+    $encoded = function_exists('wp_json_encode') ? wp_json_encode($normalized) : json_encode($normalized);
+    return is_string($encoded) ? $encoded : '[]';
 }
 
 function wacr_popup_strings(string $language): array

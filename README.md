@@ -11,12 +11,21 @@ It is deliberately narrow: one job — recover abandoned WooCommerce carts —
 with a setup that a small store can finish without adopting a full marketing
 automation suite.
 
+## What's new in 0.3.0
+
+- Separate Meta template language codes for English, Spanish and Portuguese, selected automatically from the store/customer locale.
+- If a customer changes their cart after a reminder was already sent, the reminder sequence resets and can remind them again about the updated cart.
+- Data-retention cleanup: old records/logs are deleted and old converted orders are anonymised after the configured retention period.
+- Admin CSV export of recovery records from **WooCommerce → Cart Recovery**.
+
 ## Features
 
 - Saves carts on add-to-cart, cart changes and checkout field entry.
 - Optional `[wacr_remember_cart]` form for the cart page (“save my cart and remind me”).
 - Optional save-cart popup after add-to-cart for guests (skipped when checkout contact details are already known or the visitor dismisses it).
-- Automatic reminder language from the WordPress locale (English/Spanish/Portuguese), falling back to the plugin setting.
+- Automatic reminder language from the WordPress locale (English/Spanish/Portuguese), falling back to the plugin setting — including separate approved Meta template language codes per language.
+- Fresh reminder sequence if the cart contents/contact details change after a reminder was already sent.
+- Configurable data retention (delete expired/opted-out records and logs; anonymise old converted orders) and admin CSV export.
 - Inbound WhatsApp webhook for STOP/UNSUBSCRIBE-style opt-outs with Meta/Twilio signature verification.
 - WhatsApp delivery through the merchant's own:
   - **Meta WhatsApp Cloud API**, or
@@ -80,8 +89,9 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
    - `{{2}}` — recovery link
    - optional `{{3}}` — coupon code
 4. In the plugin, enter the phone number ID, access token, template name and
-   language. Set template variables to **3** only if your approved template
-   really has a coupon variable and coupons are enabled.
+   the EN/ES/PT template language codes for your approved translations.
+   Set template variables to **3** only if your approved template really has
+   a coupon variable and coupons are enabled.
 
 ### Twilio WhatsApp
 
@@ -129,6 +139,10 @@ Please mention:
 - Provider credentials are stored in WordPress options. Protect the admin
   area, limit `manage_woocommerce` access and rotate tokens at the provider if
   staff changes.
+- Retention cleanup runs from the scheduler: after the configured
+  `data_retention_days` (minimum 30), expired/opted-out/active records and old
+  logs are deleted, and converted orders are anonymised (customer/cart details
+  removed while keeping the recovered-revenue total).
 - WhatsApp template approval and provider account standing are controlled by
   Meta/Twilio and the merchant.
 
@@ -154,7 +168,6 @@ php tests/run-unit-tests.php
 
 ## Roadmap
 
-- Per-language approved Meta templates selected automatically by store locale.
 - Shopify version reusing the same recovery-link/alert model.
 - Bulk CSV import of existing abandoned carts (where lawfully available).
 

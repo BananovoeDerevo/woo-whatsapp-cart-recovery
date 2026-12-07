@@ -14,6 +14,7 @@ class WACR_Admin
         add_action('admin_menu', array($this, 'register_menu'));
         add_action('admin_post_wacr_save_settings', array($this, 'handle_save_settings'));
         add_action('admin_post_wacr_test_send', array($this, 'handle_test_send'));
+        add_action('admin_post_wacr_export_csv', array($this, 'handle_export_csv'));
     }
 
     public function register_menu(): void
@@ -90,6 +91,56 @@ class WACR_Admin
             'wacr_test' => $ok ? 'success' : 'error',
             'wacr_msg' => rawurlencode($ok ? 'Test send accepted by the provider (or dry-run completed).' : (string) ($result['error'] ?? 'Provider rejected the test message.')),
         ), $redirect_base));
+        exit;
+    }
+
+    public function handle_export_csv(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to export recoveries.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_export_csv');
+
+        global $wpdb;
+        $table = wacr_recoveries_table();
+        $rows = $wpdb->get_results(
+            "SELECT id, email, phone, first_name, locale, cart_total, currency, coupon_code, status,
+                    whatsapp_sent_at, email_sent_at, converted_order_id, recovered_total, created_at, updated_at
+             FROM {$table}
+             ORDER BY updated_at DESC
+             LIMIT 10000",
+            ARRAY_A
+        );
+        if (!is_array($rows)) {
+            $rows = array();
+        }
+
+        nocache_headers();
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="wacr-recoveries-' . gmdate('Ymd-His') . '.csv"');
+
+        $out = fopen('php://output', 'w');
+        if ($out === false) {
+            exit;
+        }
+
+        $headers = array('id', 'email', 'phone', 'first_name', 'locale', 'cart_total', 'currency', 'coupon_code', 'status', 'whatsapp_sent_at', 'email_sent_at', 'converted_order_id', 'recovered_total', 'created_at', 'updated_at');
+        fputcsv($out, $headers, ',', '"', '');
+
+        foreach ($rows as $row) {
+            $values = array();
+            foreach ($headers as $field) {
+                $value = isset($row[$field]) && is_scalar($row[$field]) ? (string) $row[$field] : '';
+                // Prevent spreadsheet formula injection from customer input.
+                if (preg_match('/^\s*[=+\-@|]/', $value)) {
+                    $value = "'" . $value;
+                }
+                $values[] = $value;
+            }
+            fputcsv($out, $values, ',', '"', '');
+        }
+
+        fclose($out);
         exit;
     }
 
@@ -210,8 +261,10 @@ class WACR_Admin
                             <th scope="row"><label for="wacr-meta-template"><?php esc_html_e('Meta template name / language', 'woo-whatsapp-cart-recovery'); ?></label></th>
                             <td>
                                 <input id="wacr-meta-template" class="regular-text" type="text" name="wacr_settings[meta_template_name]" value="<?php echo esc_attr($settings['meta_template_name']); ?>">
-                                <input class="small-text" type="text" name="wacr_settings[meta_template_language]" value="<?php echo esc_attr($settings['meta_template_language']); ?>" aria-label="<?php esc_attr_e('Meta template language', 'woo-whatsapp-cart-recovery'); ?>">
-                                <p class="description"><?php esc_html_e('The approved template should normally have variables for customer name and recovery link (variables: 2). If it also has a coupon variable, set variables to 3 and enable coupons.', 'woo-whatsapp-cart-recovery'); ?></p>
+                                <input class="small-text" type="text" name="wacr_settings[meta_template_language_en]" value="<?php echo esc_attr($settings['meta_template_language_en'] ?? 'en_US'); ?>" aria-label="<?php esc_attr_e('Meta template language (English)', 'woo-whatsapp-cart-recovery'); ?>" title="EN">
+                                <input class="small-text" type="text" name="wacr_settings[meta_template_language_es]" value="<?php echo esc_attr($settings['meta_template_language_es'] ?? 'es_ES'); ?>" aria-label="<?php esc_attr_e('Meta template language (Spanish)', 'woo-whatsapp-cart-recovery'); ?>" title="ES">
+                                <input class="small-text" type="text" name="wacr_settings[meta_template_language_pt]" value="<?php echo esc_attr($settings['meta_template_language_pt'] ?? 'pt_BR'); ?>" aria-label="<?php esc_attr_e('Meta template language (Portuguese)', 'woo-whatsapp-cart-recovery'); ?>" title="PT">
+                                <p class="description"><?php esc_html_e('Language codes are selected automatically from the store locale (EN / ES / PT boxes above). The approved template should normally have variables for customer name and recovery link (variables: 2). If it also has a coupon variable, set variables to 3 and enable coupons.', 'woo-whatsapp-cart-recovery'); ?></p>
                             </td>
                         </tr>
                         <tr>
@@ -324,6 +377,14 @@ class WACR_Admin
                             <td><input id="wacr-country" class="small-text" type="text" name="wacr_settings[default_country_code]" value="<?php echo esc_attr($settings['default_country_code']); ?>"> <span class="description"><?php esc_html_e('Used only when a customer phone has no country code (for example 34 for Spain, 380 for Ukraine, 55 for Brazil).', 'woo-whatsapp-cart-recovery'); ?></span></td>
                         </tr>
                         <tr>
+                            <th scope="row"><label for="wacr-retention"><?php esc_html_e('Data retention', 'woo-whatsapp-cart-recovery'); ?></label></th>
+                            <td>
+                                <input id="wacr-retention" class="small-text" type="number" min="30" max="3650" name="wacr_settings[data_retention_days]" value="<?php echo esc_attr($settings['data_retention_days'] ?? 180); ?>">
+                                <?php esc_html_e('days', 'woo-whatsapp-cart-recovery'); ?>
+                                <p class="description"><?php esc_html_e('Older expired/opted-out/active records and logs are deleted. Older converted orders are anonymized (customer/cart details removed, revenue total kept). Minimum 30 days.', 'woo-whatsapp-cart-recovery'); ?></p>
+                            </td>
+                        </tr>
+                        <tr>
                             <th scope="row"><?php esc_html_e('Capture', 'woo-whatsapp-cart-recovery'); ?></th>
                             <td>
                                 <label>
@@ -356,6 +417,11 @@ class WACR_Admin
 
             <div class="postbox" style="padding:18px;margin-top:16px;">
                 <h2><?php esc_html_e('Recent recoveries', 'woo-whatsapp-cart-recovery'); ?></h2>
+                <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-bottom:12px;">
+                    <?php wp_nonce_field('wacr_export_csv'); ?>
+                    <input type="hidden" name="action" value="wacr_export_csv">
+                    <button class="button" type="submit"><?php esc_html_e('Export CSV', 'woo-whatsapp-cart-recovery'); ?></button>
+                </form>
                 <?php if (!$recent) : ?>
                     <p><?php esc_html_e('No carts saved yet. Add a product to the cart on your storefront in Dry run mode to see records here.', 'woo-whatsapp-cart-recovery'); ?></p>
                 <?php else : ?>

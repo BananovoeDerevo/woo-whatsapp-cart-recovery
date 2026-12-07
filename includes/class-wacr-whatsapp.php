@@ -62,7 +62,7 @@ class WACR_WhatsApp_Sender
         $phone_number_id = trim((string) ($this->settings['meta_phone_number_id'] ?? ''));
         $access_token = trim((string) ($this->settings['meta_access_token'] ?? ''));
         $template_name = trim((string) ($this->settings['meta_template_name'] ?? 'cart_recovery'));
-        $template_language = trim((string) ($this->settings['meta_template_language'] ?? 'en_US'));
+        $template_language = wacr_meta_template_language($this->settings, (string) ($this->settings['message_language'] ?? 'en'));
         $api_version = trim((string) ($this->settings['meta_api_version'] ?? 'v21.0'));
 
         if ($phone_number_id === '' || $access_token === '' || $template_name === '') {

@@ -182,6 +182,46 @@ wacr_assert_same('twilio signature invalid', false, wacr_verify_twilio_signature
 $popup_es = wacr_popup_strings('es');
 wacr_assert_same('popup ES title', 'Guarda tu carrito', $popup_es['title']);
 
+// v0.3: per-language Meta template language + retention clamp.
+wacr_assert_same('retention clamp minimum', 30, wacr_sanitize_settings(array('data_retention_days' => 1))['data_retention_days']);
+wacr_assert_same(
+    'meta template language ES specific',
+    'es_ES',
+    wacr_meta_template_language(array('message_language' => 'es', 'meta_template_language' => 'en_US', 'meta_template_language_es' => 'es_ES'), 'es')
+);
+wacr_assert_same(
+    'meta template language falls back to legacy',
+    'en_GB',
+    wacr_meta_template_language(array('message_language' => 'en', 'meta_template_language' => 'en_GB', 'meta_template_language_en' => ''), 'en')
+);
+
+$captured_meta_lang = array();
+$meta_lang_sender = new WACR_WhatsApp_Sender(array(
+    'provider' => 'meta',
+    'dry_run' => false,
+    'meta_phone_number_id' => '12345',
+    'meta_access_token' => 'token',
+    'meta_api_version' => 'v21.0',
+    'meta_template_name' => 'cart_recovery',
+    'meta_template_language' => 'en_US',
+    'meta_template_language_es' => 'es_MX',
+    'meta_template_vars' => 2,
+    'message_language' => 'es',
+), function ($url, $args) use (&$captured_meta_lang) {
+    $captured_meta_lang = json_decode($args['body'], true);
+    return array('code' => 200, 'body' => json_encode(array('messages' => array(array('id' => 'wamid.lang')))), 'error' => '');
+});
+$result = $meta_lang_sender->send('34612345678', 'Ana', 'https://example.test/r', '');
+wacr_assert_true('meta language sender ok', $result['ok']);
+wacr_assert_same('meta payload language ES', 'es_MX', $captured_meta_lang['template']['language']['code']);
+
+// Canonical cart payload: key order and int/float quantity must not matter.
+$payload_a = wacr_canonical_cart_payload(array(array('product_id' => 5, 'variation_id' => 9, 'quantity' => 1, 'variation' => array('size' => 'M'), 'name' => 'Shirt')));
+$payload_b = wacr_canonical_cart_payload(array(array('name' => 'Shirt', 'variation' => array('size' => 'M'), 'quantity' => 1.0, 'variation_id' => 9, 'product_id' => 5)));
+wacr_assert_same('canonical payload stable', $payload_a, $payload_b);
+$payload_c = wacr_canonical_cart_payload(array(array('product_id' => 5, 'variation_id' => 9, 'quantity' => 2, 'variation' => array('size' => 'M'), 'name' => 'Shirt')));
+wacr_assert_same('canonical payload detects quantity change', false, $payload_a === $payload_c);
+
 if ($failures > 0) {
     fwrite(STDERR, "\n{$failures} test(s) failed\n");
     exit(1);

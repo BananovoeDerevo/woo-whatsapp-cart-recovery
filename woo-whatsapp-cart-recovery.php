@@ -3,7 +3,7 @@
  * Plugin Name: Woo WhatsApp Cart Recovery
  * Plugin URI: https://t.me/sk422
  * Description: Premium WooCommerce abandoned-cart recovery by WhatsApp (Meta Cloud API or Twilio) with email fallback, one-time coupons and recovered-revenue reporting. Production use requires a paid licence — contact @sk422 on Telegram.
- * Version: 0.2.0
+ * Version: 0.3.0
  * Author: SK422
  * Author URI: https://t.me/sk422
  * License: Commercial
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 if (!defined('WACR_VERSION')) {
-    define('WACR_VERSION', '0.2.0');
+    define('WACR_VERSION', '0.3.0');
 }
 if (!defined('WACR_PLUGIN_FILE')) {
     define('WACR_PLUGIN_FILE', __FILE__);
@@ -33,7 +33,7 @@ require_once WACR_PLUGIN_DIR . 'includes/class-wacr-whatsapp.php';
 
 class WACR_Plugin
 {
-    const DB_VERSION = '1.1.0';
+    const DB_VERSION = '1.2.0';
 
     /** @var WACR_Plugin|null */
     private static $instance = null;
@@ -141,7 +141,8 @@ class WACR_Plugin
   KEY status_next (status,next_attempt_at),
   KEY email_idx (email),
   KEY phone_idx (phone),
-  KEY token_hash_idx (token_hash)
+  KEY token_hash_idx (token_hash),
+  KEY updated_at_idx (updated_at)
 ) {$charset_collate};
 CREATE TABLE {$logs} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -389,7 +390,7 @@ CREATE TABLE {$logs} (
             'phone' => $phone !== '' ? $phone : ($existing['phone'] ?? ''),
             'first_name' => $first_name !== '' ? $first_name : ($existing['first_name'] ?? ''),
             'locale' => wacr_supported_language(function_exists('get_locale') ? (string) get_locale() : '') ?: ($existing['locale'] ?? ''),
-            'cart_payload' => wp_json_encode($snapshot['items']),
+            'cart_payload' => wacr_canonical_cart_payload($snapshot['items']),
             'cart_total' => $snapshot['total'],
             'currency' => function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : '',
             'updated_at' => $now_db,
@@ -415,6 +416,27 @@ CREATE TABLE {$logs} (
                 $data['next_attempt_at'] = null;
                 $data['converted_order_id'] = 0;
                 $data['recovered_total'] = 0;
+                $data['last_error'] = null;
+            }
+
+            // If the customer changed the cart after a reminder was already
+            // sent, treat this as a fresh abandonment so a new reminder can
+            // be scheduled from the latest update time.
+            $existing_payload = json_decode((string) ($existing['cart_payload'] ?? '[]'), true);
+            $payload_changed = wacr_canonical_cart_payload($existing_payload) !== $data['cart_payload'];
+            $contact_changed = ($email !== '' && $email !== (string) ($existing['email'] ?? ''))
+                || ($phone !== '' && $phone !== (string) ($existing['phone'] ?? ''));
+            $total_changed = abs(floatval($existing['cart_total'] ?? 0) - floatval($snapshot['total'])) > 0.0001;
+            $reset_after_reminder = in_array((string) ($existing['status'] ?? ''), array('sent_whatsapp', 'sent_email'), true)
+                && ($payload_changed || $contact_changed || $total_changed);
+
+            if ($reset_after_reminder) {
+                $data['status'] = 'active';
+                $data['coupon_code'] = '';
+                $data['whatsapp_sent_at'] = null;
+                $data['email_sent_at'] = null;
+                $data['attempts'] = 0;
+                $data['next_attempt_at'] = null;
                 $data['last_error'] = null;
             }
 
@@ -854,6 +876,7 @@ CREATE TABLE {$logs} (
         global $wpdb;
         $now_db = current_time('mysql');
         $table = wacr_recoveries_table();
+        $this->purge_old_data(wacr_get_settings());
         $statuses = array('active', 'sent_whatsapp', 'sent_email');
         $placeholders = implode(',', array_fill(0, count($statuses), '%s'));
 
@@ -876,6 +899,54 @@ CREATE TABLE {$logs} (
         $settings = wacr_get_settings();
         foreach ($rows as $row) {
             $this->process_record($row, $settings);
+        }
+    }
+
+    private function purge_old_data(array $settings): void
+    {
+        global $wpdb;
+        $days = max(30, min(3650, intval($settings['data_retention_days'] ?? 180)));
+        $cutoff_db = date('Y-m-d H:i:s', current_timestamp() - $days * 86400);
+        $recoveries = wacr_recoveries_table();
+        $logs = wacr_logs_table();
+
+        $deleted = $wpdb->query(
+            $wpdb->prepare(
+                "DELETE FROM {$recoveries}
+                  WHERE updated_at < %s
+                    AND status IN ('expired', 'opted_out', 'active', 'sent_whatsapp', 'sent_email')",
+                $cutoff_db
+            )
+        );
+        $anonymized = $wpdb->query(
+            $wpdb->prepare(
+                "UPDATE {$recoveries}
+                    SET email = '', phone = '', first_name = '', locale = '', cart_payload = '[]',
+                        coupon_code = '', recovery_token = '', token_hash = '', last_error = NULL
+                  WHERE status = 'converted'
+                    AND updated_at < %s
+                    AND (email <> '' OR phone <> '' OR first_name <> '' OR cart_payload <> '[]' OR coupon_code <> '')",
+                $cutoff_db
+            )
+        );
+        $logs_deleted = $wpdb->query(
+            $wpdb->prepare("DELETE FROM {$logs} WHERE created_at < %s", $cutoff_db)
+        );
+
+        $total = intval($deleted ?: 0) + intval($anonymized ?: 0) + intval($logs_deleted ?: 0);
+        if ($total > 0) {
+            self::log_event(
+                0,
+                'retention',
+                'cleanup',
+                sprintf(
+                    'Retention cleanup: %d deleted, %d anonymized, %d logs deleted (older than %d days).',
+                    intval($deleted ?: 0),
+                    intval($anonymized ?: 0),
+                    intval($logs_deleted ?: 0),
+                    $days
+                )
+            );
         }
     }
 
