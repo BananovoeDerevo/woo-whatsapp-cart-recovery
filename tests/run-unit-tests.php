@@ -142,6 +142,46 @@ wacr_assert_true('twilio sender ok', $result['ok']);
 wacr_assert_same('twilio to whatsapp', 'whatsapp:+34612345678', $captured['args']['body']['To']);
 wacr_assert_contains('twilio content variables coupon', 'WACR-TEST', $captured['args']['body']['ContentVariables']);
 
+// Language resolution (record locale -> site locale -> settings).
+$language_settings = array('message_language' => 'en');
+wacr_assert_same('record locale wins', 'es', wacr_resolve_language('es_ES', $language_settings, 'en_US'));
+wacr_assert_same('site locale fallback', 'pt', wacr_resolve_language('fr_FR', $language_settings, 'pt_BR'));
+wacr_assert_same('settings fallback', 'en', wacr_resolve_language('', $language_settings, 'de_DE'));
+
+// Opt-out detection and inbound parsers.
+wacr_assert_true('optout STOP', wacr_is_optout_text('STOP'));
+wacr_assert_true('optout Spanish BAJA', wacr_is_optout_text('baja por favor'));
+wacr_assert_same('non-optout text', false, wacr_is_optout_text('Hola, quiero mi carrito'));
+
+$meta_inbound = wacr_parse_meta_inbound(array(
+    'entry' => array(array('changes' => array(array('value' => array('messages' => array(
+        array('from' => '34612345678', 'type' => 'text', 'text' => array('body' => 'STOP')),
+    )))))),
+), '34');
+wacr_assert_same('meta inbound count', 1, count($meta_inbound));
+wacr_assert_same('meta inbound phone', '34612345678', $meta_inbound[0]['phone']);
+
+$twilio_inbound = wacr_parse_twilio_inbound(array('From' => 'whatsapp:+34612345678', 'Body' => 'UNSUBSCRIBE'), '34');
+wacr_assert_same('twilio inbound count', 1, count($twilio_inbound));
+wacr_assert_same('twilio inbound text', 'UNSUBSCRIBE', $twilio_inbound[0]['text']);
+
+// Webhook signatures.
+$raw_body = '{"ok":true}';
+$meta_signature = 'sha256=' . hash_hmac('sha256', $raw_body, 'app-secret');
+wacr_assert_true('meta signature valid', wacr_verify_meta_signature($raw_body, $meta_signature, 'app-secret'));
+wacr_assert_same('meta signature invalid', false, wacr_verify_meta_signature($raw_body, 'sha256=badbadbadbadbadbadbadbadbadbadbadbadbad', 'app-secret'));
+
+$twilio_params = array('Body' => 'STOP', 'From' => 'whatsapp:+34612345678');
+$twilio_url = 'https://store.example/wp-json/wacr/v1/whatsapp/inbound';
+$twilio_data = $twilio_url . 'BodySTOP' . 'Fromwhatsapp:+34612345678';
+$twilio_signature = base64_encode(hash_hmac('sha1', $twilio_data, 'auth-token', true));
+wacr_assert_true('twilio signature valid', wacr_verify_twilio_signature($twilio_url, $twilio_params, $twilio_signature, 'auth-token'));
+wacr_assert_same('twilio signature invalid', false, wacr_verify_twilio_signature($twilio_url, $twilio_params, 'bad', 'auth-token'));
+
+// Popup copy.
+$popup_es = wacr_popup_strings('es');
+wacr_assert_same('popup ES title', 'Guarda tu carrito', $popup_es['title']);
+
 if ($failures > 0) {
     fwrite(STDERR, "\n{$failures} test(s) failed\n");
     exit(1);

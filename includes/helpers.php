@@ -21,6 +21,8 @@ function wacr_default_settings(): array
         'meta_template_name' => 'cart_recovery',
         'meta_template_language' => 'en_US',
         'meta_template_vars' => 2,
+        'meta_app_secret' => '',
+        'meta_webhook_verify_token' => '',
         'twilio_account_sid' => '',
         'twilio_auth_token' => '',
         'twilio_from' => '',
@@ -39,6 +41,7 @@ function wacr_default_settings(): array
         'default_country_code' => '34',
         'token_days' => 7,
         'capture_enabled' => true,
+        'capture_popup_enabled' => true,
     );
 }
 
@@ -90,7 +93,8 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
 
     $text_fields = array(
         'meta_phone_number_id', 'meta_access_token', 'meta_api_version', 'meta_template_name',
-        'meta_template_language', 'twilio_account_sid', 'twilio_auth_token', 'twilio_from',
+        'meta_template_language', 'meta_app_secret', 'meta_webhook_verify_token',
+        'twilio_account_sid', 'twilio_auth_token', 'twilio_from',
         'twilio_content_sid', 'email_from_name', 'email_from_email', 'email_subject',
         'default_country_code',
     );
@@ -109,7 +113,7 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
         $merged['meta_template_language'] = 'en_US';
     }
 
-    foreach (array('dry_run', 'email_enabled', 'email_fallback_on_failure', 'coupon_enabled', 'capture_enabled') as $field) {
+    foreach (array('dry_run', 'email_enabled', 'email_fallback_on_failure', 'coupon_enabled', 'capture_enabled', 'capture_popup_enabled') as $field) {
         $merged[$field] = wacr_bool_value($merged[$field] ?? false);
     }
 
@@ -319,4 +323,162 @@ function wacr_email_body(string $language, string $name, string $url, string $co
     }
     $body .= "\n" . $lines['footer'] . "\n";
     return $body;
+}
+
+function wacr_supported_language($locale): ?string
+{
+    if (!is_string($locale)) {
+        return null;
+    }
+    $language = strtolower(substr(trim($locale), 0, 2));
+    return in_array($language, array('en', 'es', 'pt'), true) ? $language : null;
+}
+
+function wacr_resolve_language($record_locale = '', array $settings = array(), string $site_locale = ''): string
+{
+    $record_language = wacr_supported_language(is_string($record_locale) ? $record_locale : '');
+    if ($record_language !== null) {
+        return $record_language;
+    }
+
+    if (function_exists('get_locale') && $site_locale === '') {
+        $site_locale = (string) get_locale();
+    }
+    $site_language = wacr_supported_language($site_locale);
+    if ($site_language !== null) {
+        return $site_language;
+    }
+
+    return wacr_supported_language((string) ($settings['message_language'] ?? 'en')) ?: 'en';
+}
+
+function wacr_is_optout_text(string $text): bool
+{
+    $normalized = trim($text);
+    if ($normalized === '') {
+        return false;
+    }
+    return (bool) preg_match('/\b(STOP|STOPALL|UNSUBSCRIBE|OPT\s*OUT|BAJA|PARAR|CANCELAR|CANCEL|SAIR|REMOVE)\b/i', $normalized);
+}
+
+/**
+ * Extract inbound text messages from a Meta WhatsApp webhook payload.
+ * Returns a list of ['phone' => digits-only E.164, 'text' => string].
+ */
+function wacr_parse_meta_inbound(array $payload, string $default_country_code = '34'): array
+{
+    $messages = array();
+    $entries = isset($payload['entry']) && is_array($payload['entry']) ? $payload['entry'] : array();
+    foreach ($entries as $entry) {
+        $changes = isset($entry['changes']) && is_array($entry['changes']) ? $entry['changes'] : array();
+        foreach ($changes as $change) {
+            $value = isset($change['value']) && is_array($change['value']) ? $change['value'] : array();
+            $items = isset($value['messages']) && is_array($value['messages']) ? $value['messages'] : array();
+            foreach ($items as $item) {
+                if (!is_array($item) || empty($item['from'])) {
+                    continue;
+                }
+                $text = '';
+                if (isset($item['text']['body'])) {
+                    $text = (string) $item['text']['body'];
+                } elseif (isset($item['button']['text'])) {
+                    $text = (string) $item['button']['text'];
+                } elseif (isset($item['interactive']['button_reply']['title'])) {
+                    $text = (string) $item['interactive']['button_reply']['title'];
+                } elseif (isset($item['interactive']['list_reply']['title'])) {
+                    $text = (string) $item['interactive']['list_reply']['title'];
+                }
+                $phone = wacr_normalize_phone('+' . preg_replace('/\D+/', '', (string) $item['from']), $default_country_code);
+                if ($phone !== null && trim($text) !== '') {
+                    $messages[] = array('phone' => $phone, 'text' => $text);
+                }
+            }
+        }
+    }
+    return $messages;
+}
+
+/**
+ * Extract an inbound message from Twilio WhatsApp webhook POST params.
+ * Returns a list with zero or one item, in the same shape as Meta parsing.
+ */
+function wacr_parse_twilio_inbound(array $params, string $default_country_code = '34'): array
+{
+    $from = isset($params['From']) && is_string($params['From']) ? $params['From'] : '';
+    $body = isset($params['Body']) && is_string($params['Body']) ? $params['Body'] : '';
+    $from = preg_replace('/^whatsapp:/i', '', trim($from));
+    $phone = $from !== '' ? wacr_normalize_phone($from, $default_country_code) : null;
+    if ($phone === null || trim($body) === '') {
+        return array();
+    }
+    return array(array('phone' => $phone, 'text' => $body));
+}
+
+function wacr_verify_meta_signature(string $raw_body, string $signature_header, string $app_secret): bool
+{
+    if ($app_secret === '' || $signature_header === '') {
+        return false;
+    }
+    $expected = 'sha256=' . hash_hmac('sha256', $raw_body, $app_secret);
+    return hash_equals($expected, $signature_header);
+}
+
+function wacr_verify_twilio_signature(string $url, array $params, string $signature_header, string $auth_token): bool
+{
+    if ($auth_token === '' || $signature_header === '' || $url === '') {
+        return false;
+    }
+    ksort($params, SORT_STRING);
+    $data = $url;
+    foreach ($params as $key => $value) {
+        if (is_scalar($value)) {
+            $data .= (string) $key . (string) $value;
+        }
+    }
+    $expected = base64_encode(hash_hmac('sha1', $data, $auth_token, true));
+    return hash_equals($expected, $signature_header);
+}
+
+function wacr_popup_strings(string $language): array
+{
+    $language = wacr_supported_language($language) ?: 'en';
+    $strings = array(
+        'en' => array(
+            'title' => 'Save your cart',
+            'body' => 'Add your email and WhatsApp number and we will remind you to finish checkout.',
+            'email_label' => 'Email',
+            'phone_label' => 'WhatsApp phone (with country code)',
+            'submit' => 'Save cart & remind me',
+            'close' => 'No thanks',
+            'consent_note' => 'We will only use these details for this cart reminder.',
+            'error_invalid' => 'Please enter a valid email and phone number.',
+            'error_generic' => 'Could not save your cart. Please try again.',
+            'success' => 'Cart saved. We will remind you before checkout closes.',
+        ),
+        'es' => array(
+            'title' => 'Guarda tu carrito',
+            'body' => 'Añade tu correo y tu WhatsApp y te recordaremos terminar la compra.',
+            'email_label' => 'Correo electrónico',
+            'phone_label' => 'WhatsApp (con código de país)',
+            'submit' => 'Guardar y recordar',
+            'close' => 'No gracias',
+            'consent_note' => 'Solo usaremos estos datos para este recordatorio.',
+            'error_invalid' => 'Introduce un correo y un teléfono válidos.',
+            'error_generic' => 'No pudimos guardar tu carrito. Inténtalo de nuevo.',
+            'success' => 'Carrito guardado. Te recordaremos antes de cerrar la compra.',
+        ),
+        'pt' => array(
+            'title' => 'Salve seu carrinho',
+            'body' => 'Adicione seu e-mail e WhatsApp e lembraremos você de finalizar a compra.',
+            'email_label' => 'E-mail',
+            'phone_label' => 'WhatsApp (com código do país)',
+            'submit' => 'Salvar e lembrar',
+            'close' => 'Não obrigado',
+            'consent_note' => 'Usaremos esses dados apenas para este lembrete.',
+            'error_invalid' => 'Digite um e-mail e telefone válidos.',
+            'error_generic' => 'Não foi possível salvar seu carrinho. Tente novamente.',
+            'success' => 'Carrinho salvo. Lembraremos você antes de fechar a compra.',
+        ),
+    );
+    return $strings[$language];
 }

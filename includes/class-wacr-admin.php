@@ -227,6 +227,21 @@ class WACR_Admin
                             </td>
                         </tr>
                         <tr>
+                            <th scope="row"><?php esc_html_e('WhatsApp inbound webhook (STOP / opt-out)', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td>
+                                <p style="margin-top:0;"><code><?php echo esc_url(rest_url('wacr/v1/whatsapp/inbound')); ?></code></p>
+                                <label><?php esc_html_e('Meta App Secret', 'woo-whatsapp-cart-recovery'); ?>
+                                    <input class="regular-text" type="password" autocomplete="off" name="wacr_settings[meta_app_secret]" value="<?php echo esc_attr($settings['meta_app_secret'] ?? ''); ?>">
+                                </label><br>
+                                <label style="margin-top:8px;display:inline-block;"><?php esc_html_e('Meta verify token', 'woo-whatsapp-cart-recovery'); ?>
+                                    <input class="regular-text" type="text" autocomplete="off" name="wacr_settings[meta_webhook_verify_token]" value="<?php echo esc_attr($settings['meta_webhook_verify_token'] ?? ''); ?>">
+                                </label>
+                                <p class="description">
+                                    <?php esc_html_e('For Meta, subscribe this callback URL in your WhatsApp app webhook settings and use the verify token above. For Twilio, set the same URL as the inbound WhatsApp webhook. Signatures are verified with the Meta App Secret or Twilio Auth Token. STOP / UNSUBSCRIBE / BAJA replies mark the customer as opted out.', 'woo-whatsapp-cart-recovery'); ?>
+                                </p>
+                            </td>
+                        </tr>
+                        <tr>
                             <th scope="row"><label for="wacr-twilio-sid"><?php esc_html_e('Twilio Account SID / Auth Token', 'woo-whatsapp-cart-recovery'); ?></label></th>
                             <td>
                                 <input id="wacr-twilio-sid" class="regular-text" type="text" name="wacr_settings[twilio_account_sid]" value="<?php echo esc_attr($settings['twilio_account_sid']); ?>">
@@ -316,7 +331,12 @@ class WACR_Admin
                                     <input type="checkbox" name="wacr_settings[capture_enabled]" value="1" <?php checked(!empty($settings['capture_enabled'])); ?>>
                                     <?php esc_html_e('Save carts on add-to-cart and checkout fields', 'woo-whatsapp-cart-recovery'); ?>
                                 </label>
-                                <p class="description"><?php esc_html_e('Optional early capture: add the shortcode [wacr_remember_cart] on your cart page so customers can save their cart before checkout.', 'woo-whatsapp-cart-recovery'); ?></p>
+                                <label style="display:block;margin-top:8px;">
+                                    <input type="hidden" name="wacr_settings[capture_popup_enabled]" value="0">
+                                    <input type="checkbox" name="wacr_settings[capture_popup_enabled]" value="1" <?php checked(!empty($settings['capture_popup_enabled'])); ?>>
+                                    <?php esc_html_e('Show save-cart popup after add-to-cart', 'woo-whatsapp-cart-recovery'); ?>
+                                </label>
+                                <p class="description"><?php esc_html_e('Optional early capture: add the shortcode [wacr_remember_cart] on your cart page so customers can save their cart before checkout. The popup is skipped for logged-in customers and after checkout contact details are already known.', 'woo-whatsapp-cart-recovery'); ?></p>
                             </td>
                         </tr>
                     </table>

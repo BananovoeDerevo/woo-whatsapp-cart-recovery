@@ -15,6 +15,9 @@ automation suite.
 
 - Saves carts on add-to-cart, cart changes and checkout field entry.
 - Optional `[wacr_remember_cart]` form for the cart page (“save my cart and remind me”).
+- Optional save-cart popup after add-to-cart for guests (skipped when checkout contact details are already known or the visitor dismisses it).
+- Automatic reminder language from the WordPress locale (English/Spanish/Portuguese), falling back to the plugin setting.
+- Inbound WhatsApp webhook for STOP/UNSUBSCRIBE-style opt-outs with Meta/Twilio signature verification.
 - WhatsApp delivery through the merchant's own:
   - **Meta WhatsApp Cloud API**, or
   - **Twilio WhatsApp**.
@@ -61,10 +64,11 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
 
 1. Go to **WooCommerce → Cart Recovery**.
 2. Leave **Dry run** enabled and choose Meta or Twilio.
-3. Add the optional shortcode `[wacr_remember_cart]` to your cart page.
+3. Add the optional shortcode `[wacr_remember_cart]` to your cart page and/or enable the add-to-cart popup.
 4. Use **Send a test WhatsApp message** in the dashboard to validate settings.
 5. Configure timing, email fallback and coupons.
-6. Disable **Dry run** only after the test succeeds.
+6. Optional but recommended: copy the inbound webhook URL from the dashboard into Meta or Twilio so STOP replies opt the customer out automatically.
+7. Disable **Dry run** only after the test succeeds.
 
 ### Meta WhatsApp Cloud API
 
@@ -94,7 +98,7 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
 1. A customer adds items to the cart.
 2. The plugin saves an item snapshot against the WooCommerce session/customer.
 3. Email/phone are captured when the customer fills checkout fields, uses the
-   optional remember-cart form, or is logged in.
+   optional remember-cart form or add-to-cart popup, or is logged in.
 4. After the configured delay, the plugin sends a WhatsApp reminder.
    If WhatsApp fails, email fallback can be sent immediately; otherwise email
    is the second-step reminder after the configured hours.
@@ -141,8 +145,8 @@ php -l uninstall.php
 ```
 
 Run the dependency-free unit tests for phone normalisation, scheduling,
-settings sanitisation, localised messages and the Meta/Twilio senders
-(HTTP is injected/mocked):
+settings sanitisation, localised messages, Meta/Twilio senders, webhook
+signatures/opt-out parsing and popup copy (HTTP is injected/mocked):
 
 ```powershell
 php tests/run-unit-tests.php
@@ -150,9 +154,7 @@ php tests/run-unit-tests.php
 
 ## Roadmap
 
-- Add-to-cart email/phone capture popup.
-- Incoming STOP/opt-out webhooks with full provider signature verification.
-- Customer-locale automatic template language selection.
+- Per-language approved Meta templates selected automatically by store locale.
 - Shopify version reusing the same recovery-link/alert model.
 - Bulk CSV import of existing abandoned carts (where lawfully available).
 

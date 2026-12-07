@@ -3,7 +3,7 @@
  * Plugin Name: Woo WhatsApp Cart Recovery
  * Plugin URI: https://t.me/sk422
  * Description: Premium WooCommerce abandoned-cart recovery by WhatsApp (Meta Cloud API or Twilio) with email fallback, one-time coupons and recovered-revenue reporting. Production use requires a paid licence — contact @sk422 on Telegram.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Author: SK422
  * Author URI: https://t.me/sk422
  * License: Commercial
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 if (!defined('WACR_VERSION')) {
-    define('WACR_VERSION', '0.1.0');
+    define('WACR_VERSION', '0.2.0');
 }
 if (!defined('WACR_PLUGIN_FILE')) {
     define('WACR_PLUGIN_FILE', __FILE__);
@@ -33,7 +33,7 @@ require_once WACR_PLUGIN_DIR . 'includes/class-wacr-whatsapp.php';
 
 class WACR_Plugin
 {
-    const DB_VERSION = '1.0.0';
+    const DB_VERSION = '1.1.0';
 
     /** @var WACR_Plugin|null */
     private static $instance = null;
@@ -66,6 +66,10 @@ class WACR_Plugin
         add_shortcode('wacr_remember_cart', array($this, 'render_remember_form'));
         add_action('admin_post_wacr_remember_cart', array($this, 'handle_remember_cart_post'));
         add_action('admin_post_nopriv_wacr_remember_cart', array($this, 'handle_remember_cart_post'));
+        add_action('wp_enqueue_scripts', array($this, 'enqueue_popup_assets'));
+        add_action('wp_ajax_wacr_popup_capture', array($this, 'handle_popup_capture'));
+        add_action('wp_ajax_nopriv_wacr_popup_capture', array($this, 'handle_popup_capture'));
+        add_action('rest_api_init', array($this, 'register_webhook_routes'));
 
         if (is_admin()) {
             require_once WACR_PLUGIN_DIR . 'includes/class-wacr-admin.php';
@@ -114,6 +118,7 @@ class WACR_Plugin
   email varchar(255) DEFAULT '',
   phone varchar(32) DEFAULT '',
   first_name varchar(100) DEFAULT '',
+  locale varchar(10) NOT NULL DEFAULT '',
   cart_payload longtext NOT NULL,
   cart_total decimal(12,2) NOT NULL DEFAULT 0.00,
   currency varchar(10) NOT NULL DEFAULT '',
@@ -383,6 +388,7 @@ CREATE TABLE {$logs} (
             'email' => $email !== '' ? $email : ($existing['email'] ?? ''),
             'phone' => $phone !== '' ? $phone : ($existing['phone'] ?? ''),
             'first_name' => $first_name !== '' ? $first_name : ($existing['first_name'] ?? ''),
+            'locale' => wacr_supported_language(function_exists('get_locale') ? (string) get_locale() : '') ?: ($existing['locale'] ?? ''),
             'cart_payload' => wp_json_encode($snapshot['items']),
             'cart_total' => $snapshot['total'],
             'currency' => function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : '',
@@ -561,15 +567,9 @@ CREATE TABLE {$logs} (
         $email = isset($_POST['wacr_email']) ? sanitize_email(wp_unslash($_POST['wacr_email'])) : '';
         $phone = isset($_POST['wacr_phone']) ? sanitize_text_field(wp_unslash($_POST['wacr_phone'])) : '';
 
-        // The public form nonce is visible in page source, so add a simple
-        // per-IP/per-contact rate limit against reminder spam.
-        $remote_ip = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
-        $rate_key = 'wacr_remember_' . substr(hash('sha256', $remote_ip . '|' . strtolower($email) . '|' . preg_replace('/\D+/', '', $phone)), 0, 32);
-        $rate_count = intval(get_transient($rate_key) ?: 0);
-        if ($rate_count >= 3) {
+        if ($this->contact_rate_limited($email, $phone)) {
             wp_die(esc_html__('Too many requests. Please try again later.', 'woo-whatsapp-cart-recovery'));
         }
-        set_transient($rate_key, $rate_count + 1, HOUR_IN_SECONDS);
 
         $this->capture_cart($email, $phone, '');
 
@@ -581,6 +581,153 @@ CREATE TABLE {$logs} (
 
         wp_safe_redirect(add_query_arg('wacr_saved', '1', $redirect));
         exit;
+    }
+
+    private function contact_rate_limited(string $email, string $phone): bool
+    {
+        $remote_ip = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
+        $digits = preg_replace('/\D+/', '', $phone);
+        $rate_key = 'wacr_contact_' . substr(hash('sha256', $remote_ip . '|' . strtolower($email) . '|' . $digits), 0, 32);
+        $rate_count = intval(get_transient($rate_key) ?: 0);
+        if ($rate_count >= 3) {
+            return true;
+        }
+        set_transient($rate_key, $rate_count + 1, HOUR_IN_SECONDS);
+        return false;
+    }
+
+    public function enqueue_popup_assets(): void
+    {
+        $settings = wacr_get_settings();
+        if (empty($settings['capture_enabled']) || empty($settings['capture_popup_enabled']) || is_admin() || is_user_logged_in()) {
+            return;
+        }
+
+        wp_enqueue_style('wacr-popup', plugins_url('assets/wacr-popup.css', WACR_PLUGIN_FILE), array(), WACR_VERSION);
+        wp_enqueue_script('wacr-popup', plugins_url('assets/wacr-popup.js', WACR_PLUGIN_FILE), array(), WACR_VERSION, true);
+        wp_localize_script('wacr-popup', 'WACRPopup', array(
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'nonce' => wp_create_nonce('wacr_popup_capture'),
+            'strings' => wacr_popup_strings(wacr_resolve_language('', $settings)),
+        ));
+    }
+
+    public function handle_popup_capture(): void
+    {
+        if (!check_ajax_referer('wacr_popup_capture', 'nonce', false)) {
+            wp_send_json_error(array('code' => 'invalid'), 403);
+        }
+
+        $settings = wacr_get_settings();
+        if (empty($settings['capture_enabled']) || empty($settings['capture_popup_enabled'])) {
+            wp_send_json_error(array('code' => 'generic'), 403);
+        }
+
+        $email = isset($_POST['wacr_email']) ? sanitize_email(wp_unslash($_POST['wacr_email'])) : '';
+        $phone = isset($_POST['wacr_phone']) ? sanitize_text_field(wp_unslash($_POST['wacr_phone'])) : '';
+        $normalized_phone = wacr_normalize_phone($phone, (string) ($settings['default_country_code'] ?? '34'));
+        if ($email === '' || $normalized_phone === null) {
+            wp_send_json_error(array('code' => 'invalid'), 422);
+        }
+
+        if ($this->contact_rate_limited($email, $phone)) {
+            wp_send_json_error(array('code' => 'generic'), 429);
+        }
+
+        $id = $this->capture_cart($email, $phone, '');
+        if (!$id) {
+            wp_send_json_error(array('code' => 'generic'), 422);
+        }
+
+        wp_send_json_success(array('id' => $id));
+    }
+
+    public function register_webhook_routes(): void
+    {
+        register_rest_route('wacr/v1', '/whatsapp/inbound', array(
+            'methods' => array('GET', 'POST'),
+            'callback' => array($this, 'handle_whatsapp_webhook'),
+            'permission_callback' => '__return_true',
+        ));
+    }
+
+    public function handle_whatsapp_webhook($request)
+    {
+        $settings = wacr_get_settings();
+        $method = strtoupper((string) $request->get_method());
+
+        if ($method === 'GET') {
+            $mode = (string) $request->get_param('hub.mode');
+            $token = (string) $request->get_param('hub.verify_token');
+            $challenge = (string) $request->get_param('hub.challenge');
+            $expected_token = trim((string) ($settings['meta_webhook_verify_token'] ?? ''));
+            if ($mode === 'subscribe' && $expected_token !== '' && hash_equals($expected_token, $token)) {
+                status_header(200);
+                echo $challenge; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Meta challenge must be returned verbatim.
+                exit;
+            }
+            return new WP_Error('wacr_forbidden', __('Webhook verification failed.', 'woo-whatsapp-cart-recovery'), array('status' => 403));
+        }
+
+        $provider = (string) ($settings['provider'] ?? 'none');
+        $messages = array();
+
+        if ($provider === 'meta') {
+            $raw_body = (string) $request->get_body();
+            $app_secret = trim((string) ($settings['meta_app_secret'] ?? ''));
+            $signature = (string) $request->get_header('x_hub_signature_256');
+            if (!wacr_verify_meta_signature($raw_body, $signature, $app_secret)) {
+                return new WP_Error('wacr_forbidden', __('Invalid Meta webhook signature.', 'woo-whatsapp-cart-recovery'), array('status' => 403));
+            }
+            $payload = json_decode($raw_body, true);
+            if (!is_array($payload)) {
+                return new WP_Error('wacr_bad_request', __('Invalid webhook payload.', 'woo-whatsapp-cart-recovery'), array('status' => 400));
+            }
+            $messages = wacr_parse_meta_inbound($payload, (string) ($settings['default_country_code'] ?? '34'));
+        } elseif ($provider === 'twilio') {
+            $params = $request->get_params();
+            if (!is_array($params)) {
+                $params = array();
+            }
+            $signature = (string) $request->get_header('x_twilio_signature');
+            $auth_token = trim((string) ($settings['twilio_auth_token'] ?? ''));
+            $webhook_url = rest_url('wacr/v1/whatsapp/inbound');
+            if (!wacr_verify_twilio_signature($webhook_url, $params, $signature, $auth_token)) {
+                return new WP_Error('wacr_forbidden', __('Invalid Twilio webhook signature.', 'woo-whatsapp-cart-recovery'), array('status' => 403));
+            }
+            $messages = wacr_parse_twilio_inbound($params, (string) ($settings['default_country_code'] ?? '34'));
+        } else {
+            return new WP_Error('wacr_bad_request', __('A WhatsApp provider must be configured before webhooks are accepted.', 'woo-whatsapp-cart-recovery'), array('status' => 400));
+        }
+
+        $opted_out = 0;
+        foreach ($messages as $message) {
+            if (wacr_is_optout_text((string) ($message['text'] ?? ''))) {
+                $opted_out += $this->mark_phone_opted_out((string) $message['phone']);
+            }
+        }
+
+        return new WP_REST_Response(array('ok' => true, 'opted_out' => $opted_out), 200);
+    }
+
+    private function mark_phone_opted_out(string $phone): int
+    {
+        global $wpdb;
+        $table = wacr_recoveries_table();
+        $updated = $wpdb->query(
+            $wpdb->prepare(
+                "UPDATE {$table}
+                    SET status = 'opted_out', next_attempt_at = NULL, last_error = NULL, updated_at = %s
+                  WHERE phone = %s AND status IN ('active', 'sent_whatsapp', 'sent_email')",
+                current_time('mysql'),
+                $phone
+            )
+        );
+        if ($updated) {
+            $ending = strlen($phone) >= 4 ? substr($phone, -4) : $phone;
+            self::log_event(0, 'whatsapp', 'opted_out', 'Customer opted out (phone ending ' . $ending . ').');
+        }
+        return intval($updated ?: 0);
     }
 
     // ---------------------------------------------------------------------
@@ -743,6 +890,9 @@ CREATE TABLE {$logs} (
             $updated_ts = $now_ts;
         }
 
+        $record_settings = $settings;
+        $record_settings['message_language'] = wacr_resolve_language((string) ($row['locale'] ?? ''), $settings);
+
         $token_days = max(1, intval($settings['token_days'] ?? 7));
         if ($updated_ts < $now_ts - $token_days * 86400) {
             $wpdb->update(
@@ -795,7 +945,7 @@ CREATE TABLE {$logs} (
 
         if (!empty($due['whatsapp'])) {
             if (!empty($row['phone'])) {
-                $sender = new WACR_WhatsApp_Sender($settings);
+                $sender = new WACR_WhatsApp_Sender($record_settings);
                 $result = $sender->send(
                     (string) $row['phone'],
                     (string) ($row['first_name'] ?? ''),
@@ -827,7 +977,7 @@ CREATE TABLE {$logs} (
             || ($failure && !empty($settings['email_enabled']) && !empty($settings['email_fallback_on_failure']) && empty($row['email_sent_at']));
 
         if ($should_email && !empty($settings['email_enabled']) && !empty($row['email'])) {
-            $email_result = $this->send_email_reminder($row, $coupon, $settings, $recovery_url);
+            $email_result = $this->send_email_reminder($row, $coupon, $record_settings, $recovery_url);
             self::log_event(
                 intval($row['id']),
                 'email',

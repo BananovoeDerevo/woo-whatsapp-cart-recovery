@@ -1,0 +1,102 @@
+.wacr-popup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.wacr-popup {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: #fff;
+  color: #17202a;
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.35);
+  font-family: inherit;
+}
+
+.wacr-popup h2 {
+  margin: 0 32px 8px 0;
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.wacr-popup p {
+  margin: 0 0 14px;
+  color: #5b6b7c;
+  line-height: 1.45;
+}
+
+.wacr-popup-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 999px;
+  background: #eef2f6;
+  color: #334155;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wacr-popup-form label {
+  display: block;
+  margin: 12px 0;
+  font-weight: 600;
+}
+
+.wacr-popup-form input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 11px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font: inherit;
+  background: #fff;
+}
+
+.wacr-popup-note {
+  font-size: 12px;
+}
+
+.wacr-popup-status {
+  min-height: 20px;
+  margin: 8px 0;
+  font-size: 14px;
+}
+
+.wacr-popup-error {
+  color: #b42318;
+}
+
+.wacr-popup-success {
+  color: #087443;
+}
+
+.wacr-popup-submit {
+  width: 100%;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: #1769e0;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wacr-popup-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
