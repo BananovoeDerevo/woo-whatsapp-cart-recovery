@@ -3,7 +3,7 @@
  * Plugin Name: Woo WhatsApp Cart Recovery
  * Plugin URI: https://t.me/sk422
  * Description: Premium WooCommerce abandoned-cart recovery by WhatsApp (Meta Cloud API or Twilio) with email fallback, one-time coupons and recovered-revenue reporting. Production use requires a paid licence — contact @sk422 on Telegram.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Author: SK422
  * Author URI: https://t.me/sk422
  * License: Commercial
@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 if (!defined('WACR_VERSION')) {
-    define('WACR_VERSION', '0.3.0');
+    define('WACR_VERSION', '0.4.0');
 }
 if (!defined('WACR_PLUGIN_FILE')) {
     define('WACR_PLUGIN_FILE', __FILE__);
@@ -950,7 +950,36 @@ CREATE TABLE {$logs} (
         }
     }
 
-    private function process_record(array $row, array $settings): void
+    public function force_resend_record(int $id): bool
+    {
+        global $wpdb;
+        $row = $wpdb->get_row(
+            $wpdb->prepare('SELECT * FROM ' . wacr_recoveries_table() . ' WHERE id = %d LIMIT 1', $id),
+            ARRAY_A
+        );
+        if (!is_array($row)) {
+            return false;
+        }
+        if (in_array((string) ($row['status'] ?? ''), array('converted', 'expired', 'opted_out'), true)) {
+            return false;
+        }
+
+        $this->process_record($row, wacr_get_settings(), true);
+        return true;
+    }
+
+    public function delete_record(int $id): bool
+    {
+        global $wpdb;
+        $deleted = $wpdb->delete(wacr_recoveries_table(), array('id' => $id));
+        if ($deleted) {
+            self::log_event(0, 'admin', 'deleted', 'Recovery record #' . $id . ' deleted by an administrator.');
+            return true;
+        }
+        return false;
+    }
+
+    private function process_record(array $row, array $settings, bool $force = false): void
     {
         global $wpdb;
         $table = wacr_recoveries_table();
@@ -999,6 +1028,12 @@ CREATE TABLE {$logs} (
             $settings,
             $now_ts
         );
+        if ($force) {
+            $due = array(
+                'whatsapp' => !empty($row['phone']),
+                'email' => !empty($row['email']) && !empty($settings['email_enabled']),
+            );
+        }
         if (empty($due['whatsapp']) && empty($due['email'])) {
             return;
         }
@@ -1079,8 +1114,15 @@ CREATE TABLE {$logs} (
         if ($failure) {
             // Even if the email fallback succeeded, retry WhatsApp later
             // rather than on the next 5-minute cron tick.
-            $update['attempts'] = $sent_this_run ? 0 : intval($row['attempts'] ?? 0) + 1;
-            $update['next_attempt_at'] = date('Y-m-d H:i:s', $now_ts + 900);
+            $new_attempts = $sent_this_run ? 0 : intval($row['attempts'] ?? 0) + 1;
+            $max_attempts = max(1, min(20, intval($settings['max_attempts'] ?? 5)));
+            $update['attempts'] = $new_attempts;
+            if (!$sent_this_run && $new_attempts >= $max_attempts) {
+                $update['status'] = 'failed';
+                $update['next_attempt_at'] = null;
+            } else {
+                $update['next_attempt_at'] = date('Y-m-d H:i:s', $now_ts + 900);
+            }
             $update['last_error'] = $error_message;
         } elseif ($sent_this_run) {
             $update['attempts'] = 0;

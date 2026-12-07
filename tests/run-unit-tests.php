@@ -222,6 +222,28 @@ wacr_assert_same('canonical payload stable', $payload_a, $payload_b);
 $payload_c = wacr_canonical_cart_payload(array(array('product_id' => 5, 'variation_id' => 9, 'quantity' => 2, 'variation' => array('size' => 'M'), 'name' => 'Shirt')));
 wacr_assert_same('canonical payload detects quantity change', false, $payload_a === $payload_c);
 
+// v0.4: provider diagnostics + max attempts clamp.
+$meta_issues = wacr_provider_config_issues(array('provider' => 'meta'));
+wacr_assert_same('meta diagnostics flags phone id', true, in_array('meta_phone_number_id', $meta_issues, true));
+wacr_assert_same('meta diagnostics flags app secret', true, in_array('meta_app_secret', $meta_issues, true));
+$meta_complete = wacr_provider_config_issues(array(
+    'provider' => 'meta',
+    'meta_phone_number_id' => '123',
+    'meta_access_token' => 'token',
+    'meta_template_name' => 'cart_recovery',
+    'meta_app_secret' => 'secret',
+    'meta_webhook_verify_token' => 'verify',
+));
+wacr_assert_same('meta diagnostics complete is empty', array(), $meta_complete);
+$twilio_issues = wacr_provider_config_issues(array(
+    'provider' => 'twilio',
+    'twilio_account_sid' => 'ACtest',
+    'twilio_auth_token' => '',
+    'twilio_from' => '+34600000000',
+));
+wacr_assert_same('twilio diagnostics flags missing token only', array('twilio_auth_token'), $twilio_issues);
+wacr_assert_same('max attempts clamp', 20, wacr_sanitize_settings(array('max_attempts' => 99))['max_attempts']);
+
 if ($failures > 0) {
     fwrite(STDERR, "\n{$failures} test(s) failed\n");
     exit(1);

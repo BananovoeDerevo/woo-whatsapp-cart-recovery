@@ -33,6 +33,7 @@ function wacr_default_settings(): array
         'message_language' => 'en',
         'first_delay_minutes' => 60,
         'second_delay_hours' => 24,
+        'max_attempts' => 5,
         'email_enabled' => true,
         'email_fallback_on_failure' => true,
         'email_from_name' => '',
@@ -132,6 +133,7 @@ function wacr_sanitize_settings(array $input, array $current = array()): array
     $merged['meta_template_vars'] = max(2, min(3, intval($merged['meta_template_vars'] ?? 2)));
     $merged['first_delay_minutes'] = max(1, min(60 * 24 * 7, intval($merged['first_delay_minutes'] ?? 60)));
     $merged['second_delay_hours'] = max(1, min(24 * 30, intval($merged['second_delay_hours'] ?? 24)));
+    $merged['max_attempts'] = max(1, min(20, intval($merged['max_attempts'] ?? 5)));
     $merged['token_days'] = max(1, min(30, intval($merged['token_days'] ?? 7)));
     $merged['data_retention_days'] = max(30, min(3650, intval($merged['data_retention_days'] ?? 180)));
     $merged['coupon_percent'] = max(0, min(90, floatval($merged['coupon_percent'] ?? 10)));
@@ -505,6 +507,55 @@ function wacr_canonical_cart_payload($items): string
 
     $encoded = function_exists('wp_json_encode') ? wp_json_encode($normalized) : json_encode($normalized);
     return is_string($encoded) ? $encoded : '[]';
+}
+
+/**
+ * Return machine-readable configuration issue codes for the selected
+ * WhatsApp provider. An empty array means the required fields are present.
+ */
+function wacr_provider_config_issues(array $settings): array
+{
+    $provider = (string) ($settings['provider'] ?? 'none');
+    $issues = array();
+
+    $blank = static function ($key) use ($settings): bool {
+        return trim((string) ($settings[$key] ?? '')) === '';
+    };
+
+    if ($provider === 'meta') {
+        if ($blank('meta_phone_number_id')) {
+            $issues[] = 'meta_phone_number_id';
+        }
+        if ($blank('meta_access_token')) {
+            $issues[] = 'meta_access_token';
+        }
+        if ($blank('meta_template_name')) {
+            $issues[] = 'meta_template_name';
+        }
+        if ($blank('meta_app_secret')) {
+            $issues[] = 'meta_app_secret';
+        }
+        if ($blank('meta_webhook_verify_token')) {
+            $issues[] = 'meta_webhook_verify_token';
+        }
+        return $issues;
+    }
+
+    if ($provider === 'twilio') {
+        if ($blank('twilio_account_sid')) {
+            $issues[] = 'twilio_account_sid';
+        }
+        if ($blank('twilio_auth_token')) {
+            $issues[] = 'twilio_auth_token';
+        }
+        if ($blank('twilio_from')) {
+            $issues[] = 'twilio_from';
+        }
+        return $issues;
+    }
+
+    $issues[] = 'provider_not_configured';
+    return $issues;
 }
 
 function wacr_popup_strings(string $language): array

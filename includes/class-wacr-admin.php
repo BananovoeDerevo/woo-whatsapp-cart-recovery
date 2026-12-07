@@ -15,6 +15,9 @@ class WACR_Admin
         add_action('admin_post_wacr_save_settings', array($this, 'handle_save_settings'));
         add_action('admin_post_wacr_test_send', array($this, 'handle_test_send'));
         add_action('admin_post_wacr_export_csv', array($this, 'handle_export_csv'));
+        add_action('admin_post_wacr_test_email', array($this, 'handle_test_email'));
+        add_action('admin_post_wacr_resend_recovery', array($this, 'handle_resend_recovery'));
+        add_action('admin_post_wacr_delete_recovery', array($this, 'handle_delete_recovery'));
     }
 
     public function register_menu(): void
@@ -91,6 +94,88 @@ class WACR_Admin
             'wacr_test' => $ok ? 'success' : 'error',
             'wacr_msg' => rawurlencode($ok ? 'Test send accepted by the provider (or dry-run completed).' : (string) ($result['error'] ?? 'Provider rejected the test message.')),
         ), $redirect_base));
+        exit;
+    }
+
+    public function handle_test_email(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to send a test email.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_test_email');
+
+        $email = isset($_POST['wacr_test_email']) ? sanitize_email(wp_unslash($_POST['wacr_test_email'])) : '';
+        $settings = wacr_get_settings();
+        $base = admin_url('admin.php');
+
+        if ($email === '' || !is_email($email)) {
+            wp_safe_redirect(add_query_arg(array(
+                'page' => 'wacr-dashboard',
+                'wacr_email_test' => 'error',
+                'wacr_msg' => rawurlencode('Please enter a valid email address.'),
+            ), $base));
+            exit;
+        }
+
+        $language = wacr_resolve_language('', $settings);
+        $subject = wacr_email_subject($language, (string) ($settings['email_subject'] ?? ''));
+        $body = wacr_email_body($language, 'Test', home_url('/'), '', array('Test product'), '');
+        $headers = array('Content-Type: text/plain; charset=UTF-8');
+        $from_email = sanitize_email((string) ($settings['email_from_email'] ?? ''));
+        $from_name = wacr_sanitize_text((string) ($settings['email_from_name'] ?? ''));
+        if ($from_email !== '' && is_email($from_email)) {
+            $headers[] = sprintf('From: %s <%s>', $from_name !== '' ? $from_name : 'Store', $from_email);
+        }
+
+        $sent = wp_mail($email, $subject, $body, $headers);
+        WACR_Plugin::log_event(
+            0,
+            'email',
+            $sent ? 'test_success' : 'test_error',
+            $sent ? 'Test email accepted by WordPress mail.' : 'wp_mail() returned false for the test email.'
+        );
+
+        wp_safe_redirect(add_query_arg(array(
+            'page' => 'wacr-dashboard',
+            'wacr_email_test' => $sent ? 'success' : 'error',
+            'wacr_msg' => rawurlencode($sent ? 'Test email sent. Check spam if it does not arrive in the inbox.' : 'wp_mail() returned false. Check your site mail/SMTP setup.'),
+        ), $base));
+        exit;
+    }
+
+    public function handle_resend_recovery(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to resend recoveries.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_resend_recovery');
+
+        $id = isset($_POST['wacr_recovery_id']) ? intval($_POST['wacr_recovery_id']) : 0;
+        $ok = $id > 0 && WACR_Plugin::instance()->force_resend_record($id);
+
+        wp_safe_redirect(add_query_arg(array(
+            'page' => 'wacr-dashboard',
+            'wacr_action' => $ok ? 'success' : 'error',
+            'wacr_msg' => rawurlencode($ok ? 'Reminder resent for the selected record.' : 'Could not resend that record. It may be converted, expired or opted out.'),
+        ), admin_url('admin.php')));
+        exit;
+    }
+
+    public function handle_delete_recovery(): void
+    {
+        if (!current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have permission to delete recoveries.', 'woo-whatsapp-cart-recovery'));
+        }
+        check_admin_referer('wacr_delete_recovery');
+
+        $id = isset($_POST['wacr_recovery_id']) ? intval($_POST['wacr_recovery_id']) : 0;
+        $ok = $id > 0 && WACR_Plugin::instance()->delete_record($id);
+
+        wp_safe_redirect(add_query_arg(array(
+            'page' => 'wacr-dashboard',
+            'wacr_action' => $ok ? 'success' : 'error',
+            'wacr_msg' => rawurlencode($ok ? 'Recovery record deleted.' : 'Recovery record not found.'),
+        ), admin_url('admin.php')));
         exit;
     }
 
@@ -185,7 +270,27 @@ class WACR_Admin
 
         $saved = isset($_GET['wacr_saved']);
         $test_status = isset($_GET['wacr_test']) ? sanitize_text_field(wp_unslash($_GET['wacr_test'])) : '';
+        $email_test_status = isset($_GET['wacr_email_test']) ? sanitize_text_field(wp_unslash($_GET['wacr_email_test'])) : '';
+        $action_status = isset($_GET['wacr_action']) ? sanitize_text_field(wp_unslash($_GET['wacr_action'])) : '';
         $test_msg = isset($_GET['wacr_msg']) ? sanitize_text_field(wp_unslash($_GET['wacr_msg'])) : '';
+
+        $provider_issues = wacr_provider_config_issues($settings);
+        $issue_labels = array(
+            'provider_not_configured' => __('No WhatsApp provider selected (Dry run only).', 'woo-whatsapp-cart-recovery'),
+            'meta_phone_number_id' => __('Meta phone number ID is missing.', 'woo-whatsapp-cart-recovery'),
+            'meta_access_token' => __('Meta access token is missing.', 'woo-whatsapp-cart-recovery'),
+            'meta_template_name' => __('Meta template name is missing.', 'woo-whatsapp-cart-recovery'),
+            'meta_app_secret' => __('Meta App Secret is missing — inbound STOP webhook signatures cannot be verified.', 'woo-whatsapp-cart-recovery'),
+            'meta_webhook_verify_token' => __('Meta webhook verify token is missing.', 'woo-whatsapp-cart-recovery'),
+            'twilio_account_sid' => __('Twilio Account SID is missing.', 'woo-whatsapp-cart-recovery'),
+            'twilio_auth_token' => __('Twilio Auth Token is missing.', 'woo-whatsapp-cart-recovery'),
+            'twilio_from' => __('Twilio WhatsApp From number is missing.', 'woo-whatsapp-cart-recovery'),
+        );
+        $next_cron = wp_next_scheduled('wacr_process_due');
+        $latest_error = $wpdb->get_row(
+            "SELECT message, created_at FROM {$logs} WHERE status IN ('failed', 'test_error') ORDER BY created_at DESC LIMIT 1",
+            ARRAY_A
+        );
 
         $currency = function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : '';
         ?>
@@ -210,12 +315,78 @@ class WACR_Admin
                 </div>
             <?php endif; ?>
 
+            <?php if ($email_test_status !== '') : ?>
+                <div class="notice <?php echo $email_test_status === 'success' ? 'notice-success' : 'notice-error'; ?> is-dismissible">
+                    <p><?php echo esc_html($test_msg); ?></p>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($action_status !== '') : ?>
+                <div class="notice <?php echo $action_status === 'success' ? 'notice-success' : 'notice-error'; ?> is-dismissible">
+                    <p><?php echo esc_html($test_msg); ?></p>
+                </div>
+            <?php endif; ?>
+
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:16px 0;">
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($total); ?></strong><br><?php esc_html_e('Saved carts', 'woo-whatsapp-cart-recovery'); ?></div>
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($whatsapp_sent); ?></strong><br><?php esc_html_e('WhatsApp sent', 'woo-whatsapp-cart-recovery'); ?></div>
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($email_sent); ?></strong><br><?php esc_html_e('Emails sent', 'woo-whatsapp-cart-recovery'); ?></div>
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html($converted); ?></strong><br><?php esc_html_e('Recovered orders', 'woo-whatsapp-cart-recovery'); ?></div>
                 <div class="postbox" style="padding:14px;"><strong style="font-size:24px;"><?php echo esc_html(number_format_i18n($recovered_revenue, 2)); ?> <?php echo esc_html($currency); ?></strong><br><?php esc_html_e('Recovered revenue', 'woo-whatsapp-cart-recovery'); ?></div>
+            </div>
+
+            <div class="postbox" style="padding:18px;margin-bottom:16px;">
+                <h2><?php esc_html_e('Diagnostics', 'woo-whatsapp-cart-recovery'); ?></h2>
+                <table class="widefat striped" style="margin-bottom:12px;">
+                    <tbody>
+                        <tr>
+                            <th style="width:220px;"><?php esc_html_e('Plugin / database', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td><?php echo esc_html(WACR_VERSION); ?> / <?php echo esc_html((string) get_option('wacr_db_version', '—')); ?></td>
+                        </tr>
+                        <tr>
+                            <th><?php esc_html_e('WordPress / WooCommerce / PHP', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td>
+                                <?php echo esc_html(get_bloginfo('version')); ?> /
+                                <?php echo esc_html(function_exists('WC') && WC() ? WC()->version : '—'); ?> /
+                                <?php echo esc_html(PHP_VERSION); ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><?php esc_html_e('Next reminder check (WP-Cron)', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td>
+                                <?php if ($next_cron) : ?>
+                                    <?php echo esc_html(date_i18n(get_option('date_format') . ' ' . get_option('time_format'), $next_cron)); ?>
+                                    (<?php echo esc_html(human_time_diff(time(), $next_cron)); ?>)
+                                <?php else : ?>
+                                    <span style="color:#b42318;"><?php esc_html_e('Not scheduled — check your site cron.', 'woo-whatsapp-cart-recovery'); ?></span>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th><?php esc_html_e('Provider configuration', 'woo-whatsapp-cart-recovery'); ?></th>
+                            <td>
+                                <?php if (!$provider_issues) : ?>
+                                    <span style="color:#087443;"><?php esc_html_e('Required provider fields are present.', 'woo-whatsapp-cart-recovery'); ?></span>
+                                <?php else : ?>
+                                    <ul style="margin:0;padding-left:18px;color:#b42318;">
+                                        <?php foreach ($provider_issues as $issue) : ?>
+                                            <li><?php echo esc_html($issue_labels[$issue] ?? $issue); ?></li>
+                                        <?php endforeach; ?>
+                                    </ul>
+                                <?php endif; ?>
+                                <?php if (!empty($settings['dry_run'])) : ?>
+                                    <p style="color:#8a6d00;margin:8px 0 0;"><?php esc_html_e('Dry run is ON: WhatsApp messages are logged instead of sent externally. Email reminders can still be sent.', 'woo-whatsapp-cart-recovery'); ?></p>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <?php if (is_array($latest_error)) : ?>
+                            <tr>
+                                <th><?php esc_html_e('Latest delivery error', 'woo-whatsapp-cart-recovery'); ?></th>
+                                <td><?php echo esc_html($latest_error['created_at']); ?> — <?php echo esc_html($latest_error['message']); ?></td>
+                            </tr>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
             </div>
 
             <div class="postbox" style="padding:18px;">
@@ -329,7 +500,11 @@ class WACR_Admin
                                 <label style="margin-top:8px;display:inline-block;"><?php esc_html_e('Email fallback after', 'woo-whatsapp-cart-recovery'); ?>
                                     <input class="small-text" type="number" min="1" name="wacr_settings[second_delay_hours]" value="<?php echo esc_attr($settings['second_delay_hours']); ?>">
                                     <?php esc_html_e('hours', 'woo-whatsapp-cart-recovery'); ?>
+                                </label><br>
+                                <label style="margin-top:8px;display:inline-block;"><?php esc_html_e('Max delivery attempts', 'woo-whatsapp-cart-recovery'); ?>
+                                    <input class="small-text" type="number" min="1" max="20" name="wacr_settings[max_attempts]" value="<?php echo esc_attr($settings['max_attempts'] ?? 5); ?>">
                                 </label>
+                                <p class="description"><?php esc_html_e('After this many failed attempts a record is marked failed and stops retrying automatically.', 'woo-whatsapp-cart-recovery'); ?></p>
                             </td>
                         </tr>
                         <tr>
@@ -413,6 +588,15 @@ class WACR_Admin
                     <input class="regular-text" type="tel" name="wacr_test_phone" required placeholder="+34 600 000 000">
                     <button class="button button-secondary" type="submit"><?php esc_html_e('Send test', 'woo-whatsapp-cart-recovery'); ?></button>
                 </form>
+
+                <hr>
+                <h2><?php esc_html_e('Send a test email', 'woo-whatsapp-cart-recovery'); ?></h2>
+                <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <?php wp_nonce_field('wacr_test_email'); ?>
+                    <input type="hidden" name="action" value="wacr_test_email">
+                    <input class="regular-text" type="email" name="wacr_test_email" required placeholder="you@example.com">
+                    <button class="button button-secondary" type="submit"><?php esc_html_e('Send test email', 'woo-whatsapp-cart-recovery'); ?></button>
+                </form>
             </div>
 
             <div class="postbox" style="padding:18px;margin-top:16px;">
@@ -436,6 +620,7 @@ class WACR_Admin
                                     <th><?php esc_html_e('WhatsApp', 'woo-whatsapp-cart-recovery'); ?></th>
                                     <th><?php esc_html_e('Email', 'woo-whatsapp-cart-recovery'); ?></th>
                                     <th><?php esc_html_e('Updated', 'woo-whatsapp-cart-recovery'); ?></th>
+                                    <th><?php esc_html_e('Actions', 'woo-whatsapp-cart-recovery'); ?></th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -451,6 +636,22 @@ class WACR_Admin
                                         <td><?php echo esc_html($row['whatsapp_sent_at'] ?: '—'); ?></td>
                                         <td><?php echo esc_html($row['email_sent_at'] ?: '—'); ?></td>
                                         <td><?php echo esc_html($row['updated_at']); ?></td>
+                                        <td style="white-space:nowrap;">
+                                            <?php if (!in_array((string) $row['status'], array('converted', 'expired', 'opted_out'), true)) : ?>
+                                                <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:inline-block;">
+                                                    <?php wp_nonce_field('wacr_resend_recovery'); ?>
+                                                    <input type="hidden" name="action" value="wacr_resend_recovery">
+                                                    <input type="hidden" name="wacr_recovery_id" value="<?php echo esc_attr($row['id']); ?>">
+                                                    <button class="button button-small" type="submit"><?php esc_html_e('Resend now', 'woo-whatsapp-cart-recovery'); ?></button>
+                                                </form>
+                                            <?php endif; ?>
+                                            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="display:inline-block;" onsubmit="return confirm('<?php echo esc_js(__('Delete this recovery record?', 'woo-whatsapp-cart-recovery')); ?>');">
+                                                <?php wp_nonce_field('wacr_delete_recovery'); ?>
+                                                <input type="hidden" name="action" value="wacr_delete_recovery">
+                                                <input type="hidden" name="wacr_recovery_id" value="<?php echo esc_attr($row['id']); ?>">
+                                                <button class="button button-small" type="submit"><?php esc_html_e('Delete', 'woo-whatsapp-cart-recovery'); ?></button>
+                                            </form>
+                                        </td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>

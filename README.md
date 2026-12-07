@@ -11,6 +11,13 @@ It is deliberately narrow: one job — recover abandoned WooCommerce carts —
 with a setup that a small store can finish without adopting a full marketing
 automation suite.
 
+## What's new in 0.4.0
+
+- Diagnostics panel: plugin/WordPress/WooCommerce/PHP versions, next WP-Cron run, provider-configuration checks and the latest delivery error.
+- One-click test email next to the WhatsApp test send.
+- Per-record admin actions: **Resend now** and **Delete** from the recoveries table.
+- Configurable maximum delivery attempts; records that keep failing stop retrying automatically as `failed` (manual resend still possible).
+
 ## What's new in 0.3.0
 
 - Separate Meta template language codes for English, Spanish and Portuguese, selected automatically from the store/customer locale.
@@ -39,6 +46,7 @@ automation suite.
   saved carts, WhatsApp/email sends, recovered orders and recovered revenue.
 - Message templates/localisation for English, Spanish and Portuguese.
 - Delivery logs for troubleshooting provider responses.
+- Diagnostics panel, test email, per-record resend/delete actions and a configurable maximum number of delivery attempts.
 
 ## Requirements
 
@@ -74,7 +82,7 @@ Create a ZIP whose root folder is `woo-whatsapp-cart-recovery`, then use
 1. Go to **WooCommerce → Cart Recovery**.
 2. Leave **Dry run** enabled and choose Meta or Twilio.
 3. Add the optional shortcode `[wacr_remember_cart]` to your cart page and/or enable the add-to-cart popup.
-4. Use **Send a test WhatsApp message** in the dashboard to validate settings.
+4. Use **Send a test WhatsApp message** and **Send a test email** in the dashboard to validate settings; check the Diagnostics panel for missing provider fields or cron problems.
 5. Configure timing, email fallback and coupons.
 6. Optional but recommended: copy the inbound webhook URL from the dashboard into Meta or Twilio so STOP replies opt the customer out automatically.
 7. Disable **Dry run** only after the test succeeds.
